@@ -3,7 +3,7 @@ use tauri::State;
 use crate::{
     AppState,
     error::AppError,
-    models::{Product, ProductInput},
+    models::{Product, ProductCreateInput, ProductInput},
     services::ProductService,
 };
 
@@ -32,7 +32,7 @@ pub fn get_product(state: State<'_, AppState>, id: i64) -> Result<Product, AppEr
 #[tauri::command]
 pub fn create_product(
     state: State<'_, AppState>,
-    input: ProductInput,
+    input: ProductCreateInput,
 ) -> Result<Product, AppError> {
     let mut database = state
         .database

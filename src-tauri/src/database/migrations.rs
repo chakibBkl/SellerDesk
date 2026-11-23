@@ -4,7 +4,10 @@ use crate::error::AppError;
 
 const INITIAL_SCHEMA: &str = include_str!("migrations/0001_initial.sql");
 const INVENTORY_FOUNDATION: &str = include_str!("migrations/0002_inventory_foundation.sql");
-pub const LATEST_SCHEMA_VERSION: u32 = 2;
+const PRODUCT_INVENTORY_COMPLETION: &str =
+    include_str!("migrations/0003_product_inventory_completion.sql");
+const SALES_CHECKOUT: &str = include_str!("migrations/0004_sales_checkout.sql");
+pub const LATEST_SCHEMA_VERSION: u32 = 4;
 
 struct Migration {
     version: u32,
@@ -22,6 +25,16 @@ const MIGRATIONS: &[Migration] = &[
         version: 2,
         name: "inventory_foundation",
         sql: INVENTORY_FOUNDATION,
+    },
+    Migration {
+        version: 3,
+        name: "product_inventory_completion",
+        sql: PRODUCT_INVENTORY_COMPLETION,
+    },
+    Migration {
+        version: 4,
+        name: "sales_checkout",
+        sql: SALES_CHECKOUT,
     },
 ];
 

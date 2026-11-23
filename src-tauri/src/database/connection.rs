@@ -140,7 +140,11 @@ mod tests {
             })
             .expect("migration version should be tracked");
 
-        assert_eq!(migration_count, 1);
+        assert_eq!(
+            migration_count as u32,
+            database.latest_schema_version(),
+            "every migration should be recorded"
+        );
         assert_eq!(migration_version as u32, database.latest_schema_version());
         assert!(database.schema_version().expect("schema version") > 0);
     }
@@ -241,7 +245,11 @@ mod tests {
             .expect("persisted data and migration state should be queryable");
 
         assert_eq!(customer_count, 1);
-        assert_eq!(migration_count, 1);
+        assert_eq!(
+            migration_count as u32,
+            reopened.latest_schema_version(),
+            "reopening should not duplicate migrations"
+        );
     }
 
     #[test]
@@ -266,6 +274,10 @@ mod tests {
             .expect("migration count should be queryable");
 
         assert!(!recorded_at.is_empty());
-        assert_eq!(migration_count, 1);
+        assert_eq!(
+            migration_count as u32,
+            second.latest_schema_version(),
+            "reopening should not duplicate migrations"
+        );
     }
 }

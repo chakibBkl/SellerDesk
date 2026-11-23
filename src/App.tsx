@@ -14,6 +14,9 @@ import ProductsPage from "./features/products/ProductsPage";
 import ProductDetailPage from "./features/products/ProductDetailPage";
 import CustomersPage from "./features/customers/CustomersPage";
 import CustomerDetailPage from "./features/customers/CustomerDetailPage";
+import SalesPage from "./features/sales/SalesPage";
+import CheckoutPage from "./features/sales/CheckoutPage";
+import SaleDetailPage from "./features/sales/SaleDetailPage";
 
 interface ShellContext {
   databaseHealth: DatabaseHealth | null;
@@ -53,6 +56,7 @@ function ApplicationShell() {
               { to: "/", label: t("home"), end: true },
               { to: "/products", label: t("products"), end: false },
               { to: "/customers", label: t("customers"), end: false },
+              { to: "/sales", label: t("sales"), end: false },
             ].map((item) => (
               <NavLink
                 className={({ isActive }) => `block rounded-lg px-3 py-2 text-sm font-medium ${isActive ? "bg-blue-50 text-blue-800" : "text-slate-600 hover:bg-slate-50"}`}
@@ -159,6 +163,9 @@ export default function App() {
         <Route element={<ProductDetailPage />} path="/products/:id" />
         <Route element={<CustomersPage />} path="/customers" />
         <Route element={<CustomerDetailPage />} path="/customers/:id" />
+        <Route element={<SalesPage />} path="/sales" />
+        <Route element={<CheckoutPage />} path="/sales/new" />
+        <Route element={<SaleDetailPage />} path="/sales/:id" />
         <Route element={<NotFound />} path="*" />
       </Route>
     </Routes>

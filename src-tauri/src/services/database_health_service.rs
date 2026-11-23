@@ -24,7 +24,7 @@ mod tests {
         let database = Database::in_memory().expect("database should initialize");
         let health = DatabaseHealthService::read(&database).expect("health should be readable");
 
-        assert_eq!(health.schema_version, 1);
+        assert_eq!(health.schema_version, database.latest_schema_version());
         assert!(health.foreign_keys_enabled);
         assert_eq!(health.integrity_check, "ok");
         assert_eq!(health.journal_mode, "memory");

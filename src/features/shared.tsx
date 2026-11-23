@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import type { RecordStatus } from "../types/api";
+import type { CustomerPaymentStatus, PaymentStatus, RecordStatus } from "../types/api";
 import { useLanguage } from "../lib/i18n";
 
 export function PageHeading({ title, description, action }: { title: string; description: string; action?: ReactNode }) {
@@ -49,9 +49,67 @@ export function StatusBadge({ active }: { active: boolean }) {
   return <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${active ? "bg-emerald-50 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>{active ? t("active") : t("archived")}</span>;
 }
 
+export function PaymentStatusBadge({ status }: { status: PaymentStatus }) {
+  const { t } = useLanguage();
+  const classes =
+    status === "fully_paid"
+      ? "bg-emerald-50 text-emerald-800"
+      : status === "partially_paid"
+        ? "bg-amber-50 text-amber-800"
+        : "bg-red-50 text-red-800";
+  const label =
+    status === "fully_paid"
+      ? t("fullyPaid")
+      : status === "partially_paid"
+        ? t("partiallyPaid")
+        : t("unpaid");
+  return <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${classes}`}>{label}</span>;
+}
+
+export function CustomerPaymentStatusBadge({ status }: { status: CustomerPaymentStatus }) {
+  const { t } = useLanguage();
+  if (status === "no_purchases") {
+    return <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">{t("noPurchases")}</span>;
+  }
+  return <PaymentStatusBadge status={status} />;
+}
+
+export type StockState = "normal" | "low_stock" | "out_of_stock";
+
+export function deriveStockStatus(stockQuantity: number, minStockThreshold: number): StockState {
+  if (stockQuantity === 0) return "out_of_stock";
+  if (stockQuantity <= minStockThreshold) return "low_stock";
+  return "normal";
+}
+
+export function StockBadge({
+  stockQuantity,
+  minStockThreshold,
+}: {
+  stockQuantity: number;
+  minStockThreshold: number;
+}) {
+  const { t } = useLanguage();
+  const status = deriveStockStatus(stockQuantity, minStockThreshold);
+  const classes =
+    status === "out_of_stock"
+      ? "bg-red-50 text-red-800"
+      : status === "low_stock"
+        ? "bg-amber-50 text-amber-800"
+        : "bg-emerald-50 text-emerald-800";
+  const label =
+    status === "out_of_stock"
+      ? t("outOfStock")
+      : status === "low_stock"
+        ? t("lowStock")
+        : t("inStock");
+  return <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${classes}`}>{label}</span>;
+}
+
 export function Field({ label, value }: { label: string; value: ReactNode }) {
   const { t } = useLanguage();
-  return <div className="min-w-0"><dt className="text-sm text-slate-500">{label}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-sm font-medium text-slate-900">{value || t("emptyValue")}</dd></div>;
+  const isEmpty = value === null || value === undefined || value === "";
+  return <div className="min-w-0"><dt className="text-sm text-slate-500">{label}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-sm font-medium text-slate-900">{isEmpty ? t("emptyValue") : value}</dd></div>;
 }
 
 export function ErrorNotice({ children }: { children: ReactNode }) {

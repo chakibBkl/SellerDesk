@@ -1,7 +1,7 @@
 use crate::{
     database::Database,
     error::AppError,
-    models::{Customer, CustomerInput},
+    models::{Customer, CustomerFinancialSummary, CustomerInput, CustomerListItem},
     repositories::CustomerRepository,
 };
 
@@ -16,6 +16,24 @@ impl CustomerService {
         let search = search.trim();
         validate_status(&status)?;
         CustomerRepository::list(&database.connection, search, &status)
+    }
+
+    pub fn list_with_summary(
+        database: &Database,
+        search: String,
+        status: String,
+    ) -> Result<Vec<CustomerListItem>, AppError> {
+        let search = search.trim();
+        validate_status(&status)?;
+        CustomerRepository::list_with_summary(&database.connection, search, &status)
+    }
+
+    pub fn financial_summary(
+        database: &Database,
+        id: i64,
+    ) -> Result<CustomerFinancialSummary, AppError> {
+        validate_id(id)?;
+        CustomerRepository::financial_summary(&database.connection, id)
     }
 
     pub fn get(database: &Database, id: i64) -> Result<Customer, AppError> {
@@ -189,6 +207,24 @@ mod tests {
     }
 
     #[test]
+    fn customer_list_with_summary_returns_financial_totals() {
+        let mut database = Database::in_memory().expect("database initializes");
+        let customer =
+            CustomerService::create(&mut database, input("Summary customer")).expect("create");
+        let items = CustomerService::list_with_summary(&database, String::new(), "active".into())
+            .expect("list with summary loads");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, customer.id);
+        assert_eq!(items[0].total_purchases, 0);
+        assert_eq!(items[0].payment_status, "no_purchases");
+
+        let searched =
+            CustomerService::list_with_summary(&database, "Summary".into(), "active".into())
+                .expect("search with summary loads");
+        assert_eq!(searched.len(), 1);
+    }
+
+    #[test]
     fn customer_backend_rejects_empty_names_without_inserting() {
         let mut database = Database::in_memory().expect("database initializes");
         assert_eq!(
@@ -242,10 +278,13 @@ mod tests {
                 .expect("customer creates");
             let product = crate::services::ProductService::create(
                 &mut database,
-                crate::models::ProductInput {
+                crate::models::ProductCreateInput {
                     name: "Persistent product".into(),
                     description: None,
                     price: 500,
+                    purchase_price: 300,
+                    initial_stock: 2,
+                    min_stock_threshold: 1,
                 },
             )
             .expect("product creates");

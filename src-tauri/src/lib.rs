@@ -5,7 +5,7 @@ mod models;
 mod repositories;
 mod services;
 
-use std::sync::Mutex;
+use std::{path::PathBuf, sync::Mutex};
 
 use tauri::Manager;
 
@@ -13,12 +13,14 @@ use database::Database;
 
 pub struct AppState {
     database: Mutex<Database>,
+    data_dir: PathBuf,
 }
 
 impl AppState {
-    fn new(database: Database) -> Self {
+    fn new(database: Database, data_dir: PathBuf) -> Self {
         Self {
             database: Mutex::new(database),
+            data_dir,
         }
     }
 }
@@ -34,7 +36,7 @@ pub fn run() {
                 eprintln!("Database initialization failed: {error}");
                 Box::<dyn std::error::Error>::from(error)
             })?;
-            app.manage(AppState::new(database));
+            app.manage(AppState::new(database, data_dir));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -45,12 +47,30 @@ pub fn run() {
             commands::product_commands::update_product,
             commands::product_commands::archive_product,
             commands::product_commands::reactivate_product,
+            commands::stock_commands::increase_stock,
+            commands::stock_commands::decrease_stock,
+            commands::stock_commands::list_stock_movements,
+            commands::stock_commands::list_stock_alerts,
+            commands::stock_commands::reconcile_stock,
+            commands::stock_commands::save_product_photo,
+            commands::stock_commands::remove_product_photo,
+            commands::stock_commands::get_product_photo,
+            commands::sale_commands::create_sale,
+            commands::sale_commands::list_sales,
+            commands::sale_commands::get_sale,
             commands::customer_commands::list_customers,
             commands::customer_commands::get_customer,
             commands::customer_commands::create_customer,
             commands::customer_commands::update_customer,
             commands::customer_commands::archive_customer,
-            commands::customer_commands::reactivate_customer
+            commands::customer_commands::reactivate_customer,
+            commands::payment_commands::list_customers_with_summary,
+            commands::payment_commands::get_customer_financial_summary,
+            commands::payment_commands::list_customer_payments,
+            commands::payment_commands::list_customer_outstanding_sales,
+            commands::payment_commands::get_payment_detail,
+            commands::payment_commands::record_customer_payment,
+            commands::payment_commands::apply_customer_credit
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
