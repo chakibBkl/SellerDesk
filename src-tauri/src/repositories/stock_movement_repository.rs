@@ -1,11 +1,12 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::date_range::local_day_range;
 use crate::{
     error::AppError,
     models::{StockAlert, StockMovement},
 };
 
-const MOVEMENT_COLUMNS: &str = "id, product_id, movement_type, quantity_change, unit_cost, reference_id, reference_type, reason, notes, created_at";
+const MOVEMENT_COLUMNS: &str = "id, product_id, movement_type, quantity_change, unit_cost, reference_id, reference_type, reason, notes, created_at, inventory_cost_change_milli_dzd";
 
 pub struct StockMovementRepository;
 
@@ -34,6 +35,29 @@ impl StockMovementRepository {
                 reason,
                 notes,
             ],
+        )?;
+        Ok(connection.last_insert_rowid())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_with_cost(
+        connection: &Connection,
+        product_id: i64,
+        movement_type: &str,
+        quantity: i64,
+        unit_cost: Option<i64>,
+        inventory_cost_change_milli_dzd: i64,
+        reference_id: Option<i64>,
+        reference_type: Option<&str>,
+        reason: &str,
+        notes: Option<&str>,
+    ) -> Result<i64, AppError> {
+        connection.execute(
+            "INSERT INTO stock_movements (product_id, movement_type, quantity_change, unit_cost,
+             reference_id, reference_type, reason, notes, created_at, inventory_cost_change_milli_dzd)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?9)",
+            params![product_id, movement_type, quantity, unit_cost, reference_id, reference_type,
+                reason, notes, inventory_cost_change_milli_dzd],
         )?;
         Ok(connection.last_insert_rowid())
     }
@@ -102,6 +126,19 @@ impl StockMovementRepository {
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
+
+    pub fn list_all_in_range(
+        connection: &Connection,
+        start: &str,
+        end: &str,
+    ) -> Result<Vec<StockMovement>, AppError> {
+        let range = local_day_range("created_at");
+        let mut statement = connection.prepare(&format!(
+            "SELECT {MOVEMENT_COLUMNS} FROM stock_movements WHERE {range} ORDER BY created_at DESC, id DESC"
+        ))?;
+        let rows = statement.query_map(params![start, end], map_stock_movement)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
 }
 
 fn map_stock_movement(row: &rusqlite::Row<'_>) -> rusqlite::Result<StockMovement> {
@@ -116,5 +153,6 @@ fn map_stock_movement(row: &rusqlite::Row<'_>) -> rusqlite::Result<StockMovement
         reason: row.get(7)?,
         notes: row.get(8)?,
         created_at: row.get(9)?,
+        inventory_cost_change_milli_dzd: row.get(10)?,
     })
 }

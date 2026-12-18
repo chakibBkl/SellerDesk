@@ -7,7 +7,15 @@ const INVENTORY_FOUNDATION: &str = include_str!("migrations/0002_inventory_found
 const PRODUCT_INVENTORY_COMPLETION: &str =
     include_str!("migrations/0003_product_inventory_completion.sql");
 const SALES_CHECKOUT: &str = include_str!("migrations/0004_sales_checkout.sql");
-pub const LATEST_SCHEMA_VERSION: u32 = 4;
+const REPORTING_INDEXES: &str = include_str!("migrations/0005_reporting_indexes.sql");
+const DATA_PROTECTION: &str = include_str!("migrations/0006_data_protection.sql");
+const FINANCIAL_LEDGER: &str = include_str!("migrations/0007_financial_ledger.sql");
+const SUPPLIER_PURCHASING: &str = include_str!("migrations/0008_supplier_purchasing.sql");
+const PHASE3_DOMAINS: &str = include_str!("migrations/0009_phase3_domains.sql");
+const MANAGEMENT_AND_FLEXY: &str = include_str!("migrations/0010_management_and_flexy.sql");
+const FLEXY_MANUAL_TRANSACTIONS: &str =
+    include_str!("migrations/0011_flexy_manual_transactions.sql");
+pub const LATEST_SCHEMA_VERSION: u32 = 11;
 
 struct Migration {
     version: u32,
@@ -36,9 +44,51 @@ const MIGRATIONS: &[Migration] = &[
         name: "sales_checkout",
         sql: SALES_CHECKOUT,
     },
+    Migration {
+        version: 5,
+        name: "reporting_indexes",
+        sql: REPORTING_INDEXES,
+    },
+    Migration {
+        version: 6,
+        name: "data_protection",
+        sql: DATA_PROTECTION,
+    },
+    Migration {
+        version: 7,
+        name: "financial_ledger",
+        sql: FINANCIAL_LEDGER,
+    },
+    Migration {
+        version: 8,
+        name: "supplier_purchasing",
+        sql: SUPPLIER_PURCHASING,
+    },
+    Migration {
+        version: 9,
+        name: "phase3_domains",
+        sql: PHASE3_DOMAINS,
+    },
+    Migration {
+        version: 10,
+        name: "management_and_flexy",
+        sql: MANAGEMENT_AND_FLEXY,
+    },
+    Migration {
+        version: 11,
+        name: "flexy_manual_transactions",
+        sql: FLEXY_MANUAL_TRANSACTIONS,
+    },
 ];
 
 pub fn run(connection: &mut Connection) -> Result<(), AppError> {
+    run_through(connection, LATEST_SCHEMA_VERSION)
+}
+
+pub(super) fn run_through(
+    connection: &mut Connection,
+    target_version: u32,
+) -> Result<(), AppError> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY NOT NULL,
@@ -48,6 +98,9 @@ pub fn run(connection: &mut Connection) -> Result<(), AppError> {
     )?;
 
     for migration in MIGRATIONS {
+        if migration.version > target_version {
+            break;
+        }
         apply_migration(connection, migration)?;
     }
 

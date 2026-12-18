@@ -329,3 +329,48 @@ Do not claim a check passed unless it was run.
 SellerDesk V1 is done only when every acceptance criterion in `PROJECT_SPEC.md` passes, the packaged Windows app has been tested, and backup/restore has been verified.
 
 A visually complete screen with mock data is not a completed feature.
+
+### 6.5 Phase 2 approved extension — suppliers and purchasing
+
+The earlier Phase 2 product/customer scope is already implemented. This approved extension adds supplier accounts and purchase POS without changing customer/sales ledgers.
+
+Tasks:
+- Reconcile the as-built migrations `0001`–`0007` with `DATABASE_SCHEMA.md`; do not rewrite shipped migrations.
+- Add migration `0008_supplier_purchasing.sql` with separate supplier, purchase, supplier-payment, allocation, cancellation, and reversal records. Keep it additive and preserve existing customer, sales, payment, and stock rows.
+- Before startup applies a migration to an existing data-bearing database, create and verify a WAL-safe SQLite online backup; fail closed if backup creation or verification fails.
+- Implement supplier directory/profile, create/edit/archive/reactivate, separate supplier balance summary, purchase history, payment history, and supplier credit.
+- Implement purchase creation with immutable product/price snapshots, checked totals, initial payment, stock movement, cached stock update, and weighted-average cost in one `IMMEDIATE` transaction.
+- Implement later supplier payments, FIFO/manual allocation, explicit application of supplier credit, and purchase cancellation with immutable allocation/stock reversals.
+- Preserve customer account services and existing sale behavior. Sale cost snapshots continue to capture the product's current weighted-average unit cost.
+- Update French and Arabic strings and keep the existing RTL behavior throughout the new screens.
+
+Acceptance:
+- Fresh migration creates the complete supplier schema; migration from populated version 7 preserves existing rows and produces a verified pre-migration backup.
+- Tests cover supplier CRUD/archive, unpaid/partial/full purchases, allocation ownership and limits, weighted-average rounding, stock/payment atomic rollback, cancellation/reversal, supplier/customer account separation, and account reconciliation.
+- Existing Rust checks, TypeScript/build checks, and frontend tests pass.
+
+## 15. Approved Phase 3 extension — Flexy, special products, and reporting
+
+Implement this extension additively on the established command → service → repository → SQLite architecture. Preserve offline use, existing customer/supplier ledgers, the typed frontend API, French/Arabic localization, and both Windows architecture configurations. Migrations `0001`–`0008` are immutable. Before migrating a populated database, require the existing verified WAL-safe online backup.
+
+### Access and audit
+
+- Use one shared management PIN, with no individual logins, roles, owner/employee profiles, or current-user identity. The ordinary POS is accessible without a PIN; Rust commands protect management reads and changes.
+- Verify a fresh PIN for each tobacco price override, even in an unlocked management session. Record configured and charged price, reason, and timestamp.
+- Store only a salted secure PIN hash; never return it to the frontend. Rate-limit repeated incorrect attempts and automatically lock management after inactivity.
+- Append immutable audit rows for protected changes, using authorization method `management_pin` and neutral actor description `PIN-authorized operator`. Do not claim a verified identity.
+
+### Flexy and special product domain
+
+- Preserve the existing wallet, replenishment, recharge, and reversal records as legacy history. New Flexy activity uses an additive immutable manual transaction table with entered amount/profit and checked total collected, independent of customers and wallet. Report legacy net margins/cash and new manual profit/collections once each.
+- Add tobacco carton/pack/cigarette/bundle conversion using configured model values and cigarette-base stock. Snapshot units, conversions, configured/charged prices, and historical costs.
+- Add nuts per-kilogram prices and integer-gram stock. Parse purchase kg/gram input without floating point; allocate integer milli-DZD weighted-average cost proportionally with checked arithmetic and documented half-up rounding. Preserve whole-DZD payables and explicit rounding adjustments.
+- Keep type and origin independent. Preserve unknown historical classification and sale-time snapshots; do not infer old origin or rewrite posted sales.
+
+### Reports and verification
+
+- Report local/imported and tobacco/nuts gross profit as overlapping dimensions. Total business gross profit counts every product line once plus Flexy margin once.
+- Keep revenue, purchase totals, cash received/paid, customer receivables, supplier payables, inventory valuation, and Flexy prepaid balance distinct. Count customer payment/Flexy collection and supplier payment/Flexy replenishment flows once each.
+- Support daily, Sunday-to-Saturday weekly, monthly, and custom local date ranges. Keep the label “gross profit”; do not imply net profit.
+- Test conversion, fractional DZD rounding, repeat small sales, depletion/reversal reconciliation, paid/partial/unpaid workflows, Flexy cancellation/refund, failed-transaction rollback, authorization/audit enforcement, migration backup/restore/integrity, and dashboard reconciliation.
+- Run Rust tests/check/format, frontend tests/build/type checks, French and Arabic/RTL checks, and x64/x86 Windows packaging verification. Report any native UI or architecture-specific packaging verification that cannot be performed.

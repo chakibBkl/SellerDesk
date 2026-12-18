@@ -3,6 +3,7 @@ use crate::{
     error::AppError,
     models::{StockAlert, StockMovement, StockReconciliation},
     repositories::{ProductRepository, StockMovementRepository},
+    services::management_security_service::insert_management_audit,
 };
 
 pub struct StockService;
@@ -105,6 +106,7 @@ impl StockService {
                 None,
             )?;
             ProductRepository::set_stock_quantity(transaction, product_id, new_quantity)?;
+            insert_management_audit(transaction,"adjust_stock","stock_movement",Some(movement_id),Some(serde_json::json!({"stockQuantity":product.stock_quantity})),Some(serde_json::json!({"stockQuantity":new_quantity,"quantityChange":quantity,"movementType":movement_type})),Some(&reason))?;
             Ok(movement_id)
         })?;
 

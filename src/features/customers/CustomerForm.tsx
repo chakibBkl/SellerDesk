@@ -38,7 +38,7 @@ export function CustomerForm({
 
   return (
     <div className="fixed inset-0 z-20 flex items-center justify-center bg-slate-950/40 p-4" role="presentation">
-      <section aria-labelledby="customer-form-title" aria-modal="true" className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-6 shadow-xl" role="dialog">
+      <section aria-labelledby="customer-form-title" aria-modal="true" className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-slate-100 p-6 shadow-xl" role="dialog">
         <h2 className="text-lg font-semibold" id="customer-form-title">{customer ? t("editCustomer") : t("addCustomer")}</h2>
         <form className="mt-5 space-y-4" onSubmit={submit}>
           <label className="block text-sm font-medium">{t("name")}<input autoFocus className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 font-normal" onChange={(event) => setName(event.target.value)} required value={name} /></label>

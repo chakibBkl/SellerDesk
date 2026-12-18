@@ -13,6 +13,15 @@ pub struct Customer {
     pub archived_at: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PosCustomer {
+    pub id: i64,
+    pub name: String,
+    pub amount_due: i64,
+    pub available_credit: i64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomerInput {
@@ -89,7 +98,7 @@ pub struct OutstandingSale {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AllocationInput {
     pub sale_id: i64,

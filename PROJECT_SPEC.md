@@ -8,7 +8,7 @@
 
 ## 1. Product summary
 
-SellerDesk is a lightweight, single-business desktop application for managing a seller's product catalogue, customer records, sales, customer account balances, and payments.
+SellerDesk is a lightweight, single-business desktop application for managing a seller's product catalogue and stock, customers, suppliers, sales, supplier purchases, separate customer and supplier account balances, and payments.
 
 The application is designed for one seller using one Windows computer. It must work without an internet connection. It is not a full accounting package, inventory system, multi-branch system, or cloud SaaS product.
 
@@ -39,7 +39,6 @@ Do not implement these unless the product owner approves a scope change:
 
 - Cloud synchronization, accounts, multi-device access, or remote APIs.
 - Full accounting, tax calculation, or bookkeeping exports.
-- Supplier management or purchasing.
 - Barcode scanning.
 - Recurring invoices.
 - PDF invoice generation or printing.
@@ -47,7 +46,7 @@ Do not implement these unless the product owner approves a scope change:
 - Advanced refunds or credit-note workflows.
 - Mobile or web applications.
 
-**Note:** Inventory quantities, stock deduction, and stock movement history are now approved requirements (see Phase 2 and Phase 3). Warehouse management and complex inventory forecasting remain out of scope.
+**Note:** Supplier management, supplier purchasing, inventory quantities, stock deduction, and stock movement history are approved V1 requirements. Warehouse management and complex inventory forecasting remain out of scope.
 
 ## 4. Locked product decisions
 
@@ -68,8 +67,8 @@ Do not implement these unless the product owner approves a scope change:
 | Connectivity | Offline-first; internet not required |
 | Users | One local seller; no login in V1 |
 | Customer handling | Named customers and anonymous walk-in sales |
-| Payment model | Customer account ledger |
-| Inventory | Excluded |
+| Payment model | Separate customer and supplier account ledgers |
+| Inventory costing | Perpetual weighted-average unit cost; historical sale costs are snapshotted |
 
 Do not add a Node/Express server, Supabase, Firebase, PostgreSQL, or another remote backend. The Rust backend runs locally inside the Tauri application.
 
@@ -87,9 +86,9 @@ A sale with no customer profile. It is independent and must not create a fake cu
 
 A catalogue item with a current name, purchase price, and selling price. Products can be archived.
 
-- `purchase_price`: The cost per unit paid to acquire the product. Used to calculate profit per unit (`price - purchase_price`). Zero purchase price is allowed (representing no cost).
+- `purchase_price`: The current whole-DZD weighted-average cost per unit. It is updated by supplier purchases and used for inventory valuation and as the default cost snapshot on new sales. Zero purchase price is allowed (representing no cost).
 - `price`: The selling price per unit. Must be a strictly positive whole-DZD integer in V1.
-- `stock_quantity`: Current quantity on hand. Derived from stock movement history; never stored as a mutable counter that can drift.
+- `stock_quantity`: Current quantity on hand, stored as a cache and updated atomically with the append-only stock movement ledger. Reconciliation compares it with the movement history.
 - `min_stock_threshold`: Minimum stock level that triggers a low-stock alert when `stock_quantity <= min_stock_threshold`.
 - `image_path`: Relative path within the app's data directory to a locally stored product photo. No cloud uploads; no SQLite BLOBs.
 
@@ -97,9 +96,9 @@ Archived products preserve their `stock_quantity` and cannot be added to new sal
 
 ### 5.4 Sale
 
-A purchase transaction containing one or more sale items. The sale stores a fixed total and snapshots of each item's name, unit price, and purchase unit cost at the time of sale.
+A sales transaction containing one or more sale items. The sale stores a fixed total and snapshots of each item's name, unit price, and weighted-average purchase unit cost at the time of sale.
 
-Profit per unit is calculated historically as `unit_price - purchase_unit_cost` using the snapshots preserved at sale creation. Historical gross profit must never change when the product's current purchase price changes later.
+Profit per unit is calculated historically as `unit_price - purchase_unit_cost` using the snapshots preserved at sale creation. Historical gross profit must never change when later purchases change the product's weighted-average cost.
 
 ### 5.5 Payment
 
@@ -112,6 +111,18 @@ The portion of a payment assigned to a particular sale. Allocations connect paym
 ### 5.7 Customer credit
 
 The portion of a named customer's received payments that has not been allocated to sales. Credit is not a sale and must be displayed separately. In V1, credit is retained on the customer account and can be allocated to future or existing eligible sales through the payment-allocation workflow.
+
+### 5.8 Supplier
+
+A supplier is a separate business party with its own profile and account ledger. Supplier records are never customers, and customer payments or balances never participate in supplier calculations.
+
+### 5.9 Supplier purchase
+
+A posted purchase contains one or more product lines with immutable product-name, quantity, and actual unit purchase-price snapshots. It increases stock and updates each product's weighted-average cost in the same transaction. Purchases may be unpaid, partially paid, or fully paid.
+
+### 5.10 Supplier payment and credit
+
+Supplier payments are stored separately from customer payments and can be allocated only to purchases for the same supplier. Unallocated amounts are supplier credit. Credit is shown separately and is applied only through an explicit supplier-account action; it is never silently applied to a new purchase.
 
 ## 6. Financial rules — authoritative
 
@@ -205,11 +216,12 @@ A walk-in payment is recorded as part of a walk-in sale workflow and allocated t
 Financial history must not be silently edited or permanently deleted.
 
 For V1:
-- Products and customers can be archived.
-- Sales and payments are immutable after posting.
+- Products, customers, and suppliers can be archived.
+- Sales, purchases, payments, and their items are immutable after posting.
 - Do not expose generic delete or edit actions for posted financial records.
-- If a seller reports a posted transaction error, show a clear message that correction is not supported in V1 rather than changing historical data.
-- A dedicated audited void/reversal workflow is a future enhancement and must not be improvised by the coding agent.
+- Sale and purchase corrections use dedicated audited cancellation/reversal records; original transactions and payments remain intact.
+- Purchase cancellation reverses its payment allocations into supplier credit and reverses stock only when the full purchased quantity remains on hand. A failed reversal changes nothing.
+- Purchase returns, taxes, discounts, and additional acquisition costs are not supported.
 
 ## 7. Functional requirements
 
@@ -285,6 +297,24 @@ Sort by transaction timestamp ascending for calculation; display newest first by
 - Create a backup before migrations and before restore.
 - Store database and backups in the user's Windows application data directory, not in the installation directory.
 
+### 7.9 Suppliers and supplier payments
+
+- List, search, create, edit, archive, and reactivate suppliers.
+- Show each supplier's purchase history, payment history, net amount due, and supplier credit.
+- Supplier payments and allocations use separate tables and can only reference purchases belonging to that supplier.
+- A supplier payment can be allocated FIFO or manually across that supplier's outstanding purchases. Any remainder is supplier credit.
+- Supplier credit is applied explicitly; new purchases never consume it automatically.
+
+### 7.10 Supplier purchases
+
+- Create purchases from active suppliers and active catalogue products.
+- Record whole-DZD unit purchase prices, positive whole-unit quantities, item subtotals, and a backend-calculated purchase total.
+- Support zero, partial, and full initial payment; record the payment and allocation with purchase items and stock updates in one transaction.
+- Record later supplier payments with FIFO or manual allocation.
+- Preserve immutable purchase and line-item history.
+- Cancel a posted purchase only through an audited reversal, with a required reason. Reverse payment allocations and stock atomically; never delete the original financial records.
+- V1 excludes purchase returns, taxes, discounts, and additional acquisition costs.
+
 ## 8. UX principles
 
 - V1 supports French and Arabic, with a user-accessible language switcher. Centralize all translations; do not hard-code user-facing strings in components. French uses LTR layout; Arabic must support RTL layout, including navigation, forms, tables, dialogs, and directional icons where appropriate.
@@ -337,6 +367,12 @@ V1 is not complete until all of the following pass:
 18. Create a backup and successfully restore it.
 19. Run offline.
 20. Build and install on Windows.
+21. Create, edit, search, archive, and reactivate a supplier without changing customer records.
+22. Create an unpaid, partially paid, and fully paid supplier purchase atomically.
+23. Preserve each purchase's product name and actual unit purchase price after catalog edits.
+24. Update product weighted-average cost and stock for every purchase; preserve prior sale cost snapshots.
+25. Record supplier payments and verify allocations, supplier amount due, and supplier credit without affecting customer balances.
+26. Cancel a purchase through reversal; keep posted records and payment history, reverse stock and allocations, and reject insufficient-stock cancellation atomically.
 
 ## 11. Confirmed V1 product decisions
 
@@ -348,7 +384,36 @@ V1 is not complete until all of the following pass:
 - Existing customer credit is never applied automatically to a new sale. The seller must explicitly use **Apply credit** from the customer ledger. This creates allocation rows against eligible sales and does not create a new payment.
 - Zero-priced products and sale items are prohibited in V1. Product prices and sale-item unit prices must be strictly positive whole-DZD integers. Enforce this in both frontend validation and backend commands.
 
-## 12. Change control
+## 12. Approved Phase 3 business and access decisions
+
+### 12.1 Shared management PIN
+
+- V1 has one shared management PIN. It does not have owner/employee accounts, roles, profiles, individual logins, or a current-user identity.
+- The POS remains available without a PIN. Opening the management area requires the shared PIN; protected management data and actions are enforced by Rust commands, not only by frontend routing.
+- Tobacco checkout price overrides require a fresh PIN verification for each override, even when the management area is already unlocked. Require a reason and retain the configured price, charged price, reason, and timestamp.
+- Store a salted, securely derived PIN hash only. Never return the PIN or hash to the frontend. Rate-limit repeated failures and lock the management session after inactivity.
+- Audit protected changes with authorization method `management_pin` and neutral actor description `PIN-authorized operator`. Do not identify that operator as an owner or employee.
+
+### 12.2 Flexy
+
+- New Flexy entries require only the recharge amount and manually entered profit, both non-negative whole-DZD integers. Total cash collected is calculated with checked integer addition as amount plus profit. No customer, customer account, wallet balance, or margin configuration is required for new entries.
+- New Flexy entries are immutable, uniquely identified, timestamped, and audited as management-PIN-authorized operations. They do not change customer receivables, customer credit, or ordinary customer payment allocations.
+- Existing wallet, replenishment, recharge, cancellation, and audit records remain unchanged and retain their historical meaning. Legacy records remain available as read-only history; new manual entries are stored separately and are never inferred from legacy rows.
+
+### 12.3 Tobacco, nuts, and product classification
+
+- Product type (`standard`, `tobacco`, `nuts`) and origin (`local`, `imported`, unknown) are independent. Existing origin remains unknown unless explicitly classified.
+- Tobacco stock is individual cigarettes. Purchases use configured cartons-to-cigarette conversion; sales support configured packs, individual cigarettes, and bundles. Snapshot conversions and configured/charged sale prices.
+- Nuts stock is integer grams. Enter prices per kilogram and purchase quantities in grams or decimal kilograms (up to three decimal places); enter sale quantities in whole grams.
+- Use integer arithmetic and milli-DZD inventory cost for fractional cost precision. Preserve whole-DZD invoice totals and store any difference as an explicit rounding adjustment. Allocate sale cost proportionally with checked integer arithmetic and half-up rounding at milli-DZD precision. Historical sale cost and classification snapshots never change.
+
+### 12.4 Reporting
+
+- Local/imported and tobacco/nuts gross-profit dimensions overlap and must not be added together. Total business gross profit counts each product sale line once and adds Flexy margin once.
+- Revenue, purchases, cash received, cash paid, receivables, payables, and inventory valuation remain separate metrics. Cash received combines customer payment inflows, net legacy Flexy recharge collections, and new manual Flexy total collections once each. Cash paid combines supplier payment outflows, legacy Flexy replenishments, and actual cash refunds recorded for cancelled sales once each. Flexy profit is the net of legacy recharge margins after reversals plus new manually entered profit; the recharge amount is not product revenue. Sale refunds are dated by the refund transaction timestamp and only the amount actually refunded is counted. Refunds do not reduce revenue or gross profit a second time.
+- Support daily, Sunday-to-Saturday weekly, monthly, and custom date ranges using existing local-date boundaries. Label profit as gross profit; no operating-expense ledger exists in V1.
+
+## 13. Change control
 
 These requirements are authoritative. If implementation reveals a conflict, ambiguity, or missing rule:
 1. Stop work on the affected behavior.

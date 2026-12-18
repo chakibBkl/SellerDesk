@@ -1,13 +1,26 @@
 use crate::{
     database::Database,
     error::AppError,
-    models::{Customer, CustomerFinancialSummary, CustomerInput, CustomerListItem},
+    models::{Customer, CustomerFinancialSummary, CustomerInput, CustomerListItem, PosCustomer},
     repositories::CustomerRepository,
 };
 
 pub struct CustomerService;
 
 impl CustomerService {
+    pub fn list_pos(database: &Database) -> Result<Vec<PosCustomer>, AppError> {
+        CustomerRepository::list_with_summary(&database.connection, "", "active").map(|rows| {
+            rows.into_iter()
+                .map(|row| PosCustomer {
+                    id: row.id,
+                    name: row.name,
+                    amount_due: row.amount_due,
+                    available_credit: row.available_credit,
+                })
+                .collect()
+        })
+    }
+
     pub fn list(
         database: &Database,
         search: String,
@@ -222,6 +235,31 @@ mod tests {
             CustomerService::list_with_summary(&database, "Summary".into(), "active".into())
                 .expect("search with summary loads");
         assert_eq!(searched.len(), 1);
+    }
+
+    #[test]
+    fn pos_customer_list_uses_ledger_due_and_credit_balances() {
+        let mut database = Database::in_memory().expect("database initializes");
+        let due = CustomerService::create(&mut database, input("Due customer"))
+            .expect("create due customer");
+        let credit = CustomerService::create(&mut database, input("Credit customer"))
+            .expect("create credit customer");
+        database.connection.execute(
+            "INSERT INTO sales (sale_number,customer_id,total_amount,created_at) VALUES ('SD-POS-DUE',?1,200,'2026-01-01T00:00:00Z'),('SD-POS-CREDIT',?2,100,'2026-01-01T00:00:00Z')",
+            rusqlite::params![due.id, credit.id],
+        ).expect("sales insert");
+        database.connection.execute(
+            "INSERT INTO payments (customer_id,amount,payment_method,payment_date,created_at) VALUES (?1,50,'cash','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'),(?2,150,'cash','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+            rusqlite::params![due.id, credit.id],
+        ).expect("payments insert");
+        let rows = CustomerService::list_pos(&database).expect("POS customers");
+        let due = rows.iter().find(|row| row.id == due.id).expect("due row");
+        assert_eq!((due.amount_due, due.available_credit), (150, 0));
+        let credit = rows
+            .iter()
+            .find(|row| row.id == credit.id)
+            .expect("credit row");
+        assert_eq!((credit.amount_due, credit.available_credit), (0, 150));
     }
 
     #[test]

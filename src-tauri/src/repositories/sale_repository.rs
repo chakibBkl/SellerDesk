@@ -2,17 +2,20 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
     error::AppError,
-    models::{OutstandingSale, Sale, SaleItem, SalePayment},
+    models::{OutstandingSale, Sale, SaleCancellation, SaleItem, SalePayment},
 };
 
 const SALE_SELECT: &str = "
     SELECT s.id, s.sale_number, s.customer_id, c.name AS customer_name, c.phone AS customer_phone,
            s.total_amount,
-           COALESCE((SELECT SUM(pa.amount) FROM payment_allocations pa WHERE pa.sale_id = s.id), 0) AS paid_amount,
-           s.total_amount - COALESCE((SELECT SUM(pa.amount) FROM payment_allocations pa WHERE pa.sale_id = s.id), 0) AS remaining_amount,
+           CASE WHEN EXISTS(SELECT 1 FROM sale_cancellations sc WHERE sc.sale_id=s.id) THEN 0 ELSE
+             COALESCE((SELECT SUM(pa.amount - COALESCE((SELECT SUM(ar.amount) FROM payment_allocation_reversals ar WHERE ar.allocation_id=pa.id),0)) FROM payment_allocations pa WHERE pa.sale_id = s.id), 0) END AS paid_amount,
+           CASE WHEN EXISTS(SELECT 1 FROM sale_cancellations sc WHERE sc.sale_id=s.id) THEN 0 ELSE
+             s.total_amount - COALESCE((SELECT SUM(pa.amount - COALESCE((SELECT SUM(ar.amount) FROM payment_allocation_reversals ar WHERE ar.allocation_id=pa.id),0)) FROM payment_allocations pa WHERE pa.sale_id = s.id), 0) END AS remaining_amount,
            CASE
-               WHEN COALESCE((SELECT SUM(pa.amount) FROM payment_allocations pa WHERE pa.sale_id = s.id), 0) = 0 THEN 'unpaid'
-               WHEN COALESCE((SELECT SUM(pa.amount) FROM payment_allocations pa WHERE pa.sale_id = s.id), 0) < s.total_amount THEN 'partially_paid'
+               WHEN EXISTS(SELECT 1 FROM sale_cancellations sc WHERE sc.sale_id=s.id) THEN 'cancelled'
+               WHEN COALESCE((SELECT SUM(pa.amount - COALESCE((SELECT SUM(ar.amount) FROM payment_allocation_reversals ar WHERE ar.allocation_id=pa.id),0)) FROM payment_allocations pa WHERE pa.sale_id = s.id), 0) = 0 THEN 'unpaid'
+               WHEN COALESCE((SELECT SUM(pa.amount - COALESCE((SELECT SUM(ar.amount) FROM payment_allocation_reversals ar WHERE ar.allocation_id=pa.id),0)) FROM payment_allocations pa WHERE pa.sale_id = s.id), 0) < s.total_amount THEN 'partially_paid'
                ELSE 'fully_paid'
            END AS payment_status,
            s.notes, s.created_at, s.voided_at
@@ -33,10 +36,10 @@ impl SaleRepository {
             "WITH sales_with_balance AS ({SALE_SELECT})
              SELECT * FROM sales_with_balance
              WHERE (sale_number LIKE ?2 ESCAPE '\\' OR COALESCE(customer_name, '') LIKE ?2 ESCAPE '\\')
-               AND (?1 = 'all'
-                 OR (?1 = 'unpaid' AND paid_amount = 0)
+               AND (?1 = 'all' OR (?1='cancelled' AND payment_status='cancelled')
+                 OR (payment_status!='cancelled' AND ((?1 = 'unpaid' AND paid_amount = 0)
                  OR (?1 = 'partially_paid' AND paid_amount > 0 AND paid_amount < total_amount)
-                 OR (?1 = 'fully_paid' AND paid_amount >= total_amount))
+                 OR (?1 = 'fully_paid' AND paid_amount >= total_amount))))
              ORDER BY created_at DESC, id DESC",
         ))?;
         let rows = statement.query_map(params![status, pattern], map_sale)?;
@@ -79,9 +82,19 @@ impl SaleRepository {
         purchase_unit_cost: i64,
         subtotal: i64,
     ) -> Result<i64, AppError> {
+        let cost_milli_dzd = purchase_unit_cost
+            .checked_mul(quantity)
+            .and_then(|value| value.checked_mul(1_000))
+            .ok_or_else(|| {
+                AppError::validation("Sale item cost is outside the supported range.")
+            })?;
         connection.execute(
-            "INSERT INTO sale_items (sale_id, product_id, product_name, unit_price, purchase_unit_cost, quantity, subtotal)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO sale_items (sale_id, product_id, product_name, unit_price, purchase_unit_cost, quantity, subtotal,
+             product_type_snapshot, origin_snapshot, sale_unit, sale_unit_quantity, base_quantity,
+             conversion_factor, configured_unit_price, cost_milli_dzd)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+               COALESCE((SELECT product_type FROM products WHERE id=?2), 'standard'),
+               (SELECT origin FROM products WHERE id=?2), 'unit', ?6, ?6, 1, ?4, ?8)",
             params![
                 sale_id,
                 product_id,
@@ -90,14 +103,48 @@ impl SaleRepository {
                 purchase_unit_cost,
                 quantity,
                 subtotal,
+                cost_milli_dzd,
             ],
+        )?;
+        Ok(connection.last_insert_rowid())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_special_item(
+        connection: &Connection,
+        sale_id: i64,
+        product_id: i64,
+        product_name: &str,
+        display_quantity: i64,
+        unit_price: i64,
+        purchase_unit_cost: i64,
+        subtotal: i64,
+        product_type: &str,
+        origin: Option<&str>,
+        sale_unit: &str,
+        base_quantity: i64,
+        conversion_factor: i64,
+        cost_milli_dzd: i64,
+        configured_unit_price: i64,
+        override_reason: Option<&str>,
+    ) -> Result<i64, AppError> {
+        connection.execute(
+            "INSERT INTO sale_items (sale_id, product_id, product_name, unit_price, purchase_unit_cost, quantity, subtotal,
+             product_type_snapshot, origin_snapshot, sale_unit, sale_unit_quantity, base_quantity,
+             conversion_factor, configured_unit_price, override_reason, cost_milli_dzd)
+             VALUES (?1, ?2, ?3, ?5, ?6, ?4, ?7, ?8, ?9, ?10, ?4, ?11, ?12, ?13, ?14, ?15)",
+            params![sale_id, product_id, product_name, display_quantity, unit_price, purchase_unit_cost,
+                subtotal, product_type, origin, sale_unit, base_quantity, conversion_factor,
+                configured_unit_price, override_reason, cost_milli_dzd],
         )?;
         Ok(connection.last_insert_rowid())
     }
 
     pub fn list_items(connection: &Connection, sale_id: i64) -> Result<Vec<SaleItem>, AppError> {
         let mut statement = connection.prepare(
-            "SELECT id, sale_id, product_id, product_name, quantity, unit_price, purchase_unit_cost, subtotal
+            "SELECT id, sale_id, product_id, product_name, quantity, unit_price, purchase_unit_cost, subtotal,
+                    product_type_snapshot, origin_snapshot, sale_unit, sale_unit_quantity, base_quantity,
+                    conversion_factor, configured_unit_price, override_reason, cost_milli_dzd
              FROM sale_items
              WHERE sale_id = ?1
              ORDER BY id",
@@ -112,9 +159,25 @@ impl SaleRepository {
                 unit_price: row.get(5)?,
                 purchase_unit_cost: row.get(6)?,
                 subtotal: row.get(7)?,
+                product_type_snapshot: row.get(8)?,
+                origin_snapshot: row.get(9)?,
+                sale_unit: row.get(10)?,
+                sale_unit_quantity: row.get(11)?,
+                base_quantity: row.get(12)?,
+                conversion_factor: row.get(13)?,
+                configured_unit_price: row.get(14)?,
+                override_reason: row.get(15)?,
+                cost_milli_dzd: row.get(16)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn cancellation(
+        connection: &Connection,
+        sale_id: i64,
+    ) -> Result<Option<SaleCancellation>, AppError> {
+        connection.query_row("SELECT id, reason, cancelled_at, refunded_amount, cancelled_debt FROM sale_cancellations WHERE sale_id=?1", [sale_id], |r| Ok(SaleCancellation { id:r.get(0)?, reason:r.get(1)?, cancelled_at:r.get(2)?, refunded_amount:r.get(3)?, cancelled_debt:r.get(4)? })).optional().map_err(Into::into)
     }
 
     pub fn list_payments(
@@ -169,12 +232,12 @@ impl SaleRepository {
     ) -> Result<Vec<OutstandingSale>, AppError> {
         let mut statement = connection.prepare(
             "SELECT s.id, s.sale_number, s.total_amount,
-                    COALESCE((SELECT SUM(pa.amount) FROM payment_allocations pa WHERE pa.sale_id = s.id), 0) AS paid_amount,
-                    s.total_amount - COALESCE((SELECT SUM(pa.amount) FROM payment_allocations pa WHERE pa.sale_id = s.id), 0) AS remaining_amount,
+                    COALESCE((SELECT SUM(pa.amount - COALESCE((SELECT SUM(ar.amount) FROM payment_allocation_reversals ar WHERE ar.allocation_id=pa.id),0)) FROM payment_allocations pa WHERE pa.sale_id = s.id), 0) AS paid_amount,
+                    s.total_amount - COALESCE((SELECT SUM(pa.amount - COALESCE((SELECT SUM(ar.amount) FROM payment_allocation_reversals ar WHERE ar.allocation_id=pa.id),0)) FROM payment_allocations pa WHERE pa.sale_id = s.id), 0) AS remaining_amount,
                     s.created_at
              FROM sales s
-             WHERE s.customer_id = ?1
-               AND s.total_amount > COALESCE((SELECT SUM(pa.amount) FROM payment_allocations pa WHERE pa.sale_id = s.id), 0)
+             WHERE s.customer_id = ?1 AND NOT EXISTS(SELECT 1 FROM sale_cancellations sc WHERE sc.sale_id=s.id)
+               AND s.total_amount > COALESCE((SELECT SUM(pa.amount - COALESCE((SELECT SUM(ar.amount) FROM payment_allocation_reversals ar WHERE ar.allocation_id=pa.id),0)) FROM payment_allocations pa WHERE pa.sale_id = s.id), 0)
              ORDER BY s.created_at ASC, s.id ASC",
         )?;
         let rows = statement.query_map([customer_id], |row| {

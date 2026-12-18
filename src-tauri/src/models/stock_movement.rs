@@ -13,6 +13,7 @@ pub struct StockMovement {
     pub reason: String,
     pub notes: Option<String>,
     pub created_at: String,
+    pub inventory_cost_change_milli_dzd: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]

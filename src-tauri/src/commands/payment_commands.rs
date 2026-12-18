@@ -17,6 +17,7 @@ pub fn list_customers_with_summary(
     search: String,
     status: String,
 ) -> Result<Vec<CustomerListItem>, AppError> {
+    state.require_management()?;
     let database = state
         .database
         .lock()
@@ -29,6 +30,7 @@ pub fn get_customer_financial_summary(
     state: State<'_, AppState>,
     id: i64,
 ) -> Result<crate::models::CustomerFinancialSummary, AppError> {
+    state.require_management()?;
     let database = state
         .database
         .lock()
@@ -41,6 +43,7 @@ pub fn list_customer_payments(
     state: State<'_, AppState>,
     customer_id: i64,
 ) -> Result<Vec<CustomerPayment>, AppError> {
+    state.require_management()?;
     let database = state
         .database
         .lock()
@@ -53,6 +56,7 @@ pub fn list_customer_outstanding_sales(
     state: State<'_, AppState>,
     customer_id: i64,
 ) -> Result<Vec<OutstandingSale>, AppError> {
+    state.require_management()?;
     let database = state
         .database
         .lock()
@@ -65,6 +69,7 @@ pub fn get_payment_detail(
     state: State<'_, AppState>,
     payment_id: i64,
 ) -> Result<CustomerPayment, AppError> {
+    state.require_management()?;
     let database = state
         .database
         .lock()
@@ -77,6 +82,7 @@ pub fn record_customer_payment(
     state: State<'_, AppState>,
     input: RecordPaymentInput,
 ) -> Result<CustomerPayment, AppError> {
+    state.require_management()?;
     let mut database = state
         .database
         .lock()
@@ -85,10 +91,24 @@ pub fn record_customer_payment(
 }
 
 #[tauri::command]
+pub fn record_customer_debt_payment(
+    state: State<'_, AppState>,
+    input: RecordPaymentInput,
+) -> Result<CustomerPayment, AppError> {
+    state.require_management()?;
+    let mut database = state
+        .database
+        .lock()
+        .map_err(|_| AppError::database("The database connection is unavailable."))?;
+    PaymentService::record_debt_payment(&mut database, input)
+}
+
+#[tauri::command]
 pub fn apply_customer_credit(
     state: State<'_, AppState>,
     input: ApplyCreditInput,
 ) -> Result<Vec<PaymentAllocationDetail>, AppError> {
+    state.require_management()?;
     let mut database = state
         .database
         .lock()

@@ -52,7 +52,7 @@ export default function SalesPage() {
         <label className="min-w-56 flex-1">
           <span className="sr-only">{t("search")}</span>
           <input
-            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+            className="w-full rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
             onChange={(event) => setSearch(event.target.value)}
             placeholder={t("searchSales")}
             type="search"
@@ -61,7 +61,7 @@ export default function SalesPage() {
         </label>
         <select
           aria-label={t("paymentStatus")}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+          className="rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-sm"
           onChange={(event) => setStatus(event.target.value as SaleStatusFilter)}
           value={status}
         >
@@ -69,6 +69,7 @@ export default function SalesPage() {
           <option value="unpaid">{t("unpaidSales")}</option>
           <option value="partially_paid">{t("partiallyPaidSales")}</option>
           <option value="fully_paid">{t("paidSales")}</option>
+          <option value="cancelled">{t("cancelled")}</option>
         </select>
       </div>
       {error && (
@@ -77,7 +78,7 @@ export default function SalesPage() {
         </div>
       )}
       {!error && (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
           {loading ? (
             <p aria-live="polite" className="p-6 text-sm text-slate-500">
               {t("loading")}

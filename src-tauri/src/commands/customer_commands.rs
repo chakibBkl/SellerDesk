@@ -13,6 +13,7 @@ pub fn list_customers(
     search: String,
     status: String,
 ) -> Result<Vec<Customer>, AppError> {
+    state.require_management()?;
     let database = state
         .database
         .lock()
@@ -21,7 +22,19 @@ pub fn list_customers(
 }
 
 #[tauri::command]
+pub fn list_pos_customers(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::models::PosCustomer>, AppError> {
+    let database = state
+        .database
+        .lock()
+        .map_err(|_| AppError::database("The database connection is unavailable."))?;
+    CustomerService::list_pos(&database)
+}
+
+#[tauri::command]
 pub fn get_customer(state: State<'_, AppState>, id: i64) -> Result<Customer, AppError> {
+    state.require_management()?;
     let database = state
         .database
         .lock()
@@ -34,6 +47,7 @@ pub fn create_customer(
     state: State<'_, AppState>,
     input: CustomerInput,
 ) -> Result<Customer, AppError> {
+    state.require_management()?;
     let mut database = state
         .database
         .lock()
@@ -47,6 +61,7 @@ pub fn update_customer(
     id: i64,
     input: CustomerInput,
 ) -> Result<Customer, AppError> {
+    state.require_management()?;
     let mut database = state
         .database
         .lock()
@@ -56,6 +71,7 @@ pub fn update_customer(
 
 #[tauri::command]
 pub fn archive_customer(state: State<'_, AppState>, id: i64) -> Result<Customer, AppError> {
+    state.require_management()?;
     let mut database = state
         .database
         .lock()
@@ -65,6 +81,7 @@ pub fn archive_customer(state: State<'_, AppState>, id: i64) -> Result<Customer,
 
 #[tauri::command]
 pub fn reactivate_customer(state: State<'_, AppState>, id: i64) -> Result<Customer, AppError> {
+    state.require_management()?;
     let mut database = state
         .database
         .lock()

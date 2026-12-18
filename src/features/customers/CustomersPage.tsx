@@ -90,7 +90,7 @@ export default function CustomersPage() {
         </div>
       )}
       {!error && (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
           {loading ? (
             <p aria-live="polite" className="p-6 text-sm text-slate-500">{t("loading")}</p>
           ) : customers.length === 0 ? (

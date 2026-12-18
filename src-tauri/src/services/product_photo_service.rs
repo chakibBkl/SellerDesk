@@ -151,6 +151,20 @@ impl ProductPhotoService {
             data,
         }))
     }
+
+    pub fn load_for_pos(
+        database: &Database,
+        data_dir: &Path,
+        product_id: i64,
+    ) -> Result<Option<ProductPhoto>, AppError> {
+        validate_id(product_id)?;
+        let product = ProductRepository::get(&database.connection, product_id)?
+            .ok_or_else(|| AppError::not_found("Product"))?;
+        if !product.is_active {
+            return Ok(None);
+        }
+        Self::load(database, data_dir, product_id)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -331,6 +345,10 @@ mod tests {
             .expect("photo exists");
         assert_eq!(loaded.mime_type, "image/png");
         assert_eq!(loaded.data, png_bytes());
+        let pos_loaded = ProductPhotoService::load_for_pos(&database, directory.path(), product.id)
+            .expect("active POS photo loads")
+            .expect("photo exists in POS");
+        assert_eq!(pos_loaded.data, png_bytes());
 
         let replaced = ProductPhotoService::save(
             &mut database,
@@ -410,16 +428,47 @@ mod tests {
         .expect("photo saves");
         let relative_path = saved.image_path.expect("photo path");
 
-        ProductService::set_active(&mut database, product.id, false).expect("archive");
-        let archived = ProductService::get(&database, product.id).expect("archived product");
-        assert_eq!(archived.image_path.as_deref(), Some(relative_path.as_str()));
-
         std::fs::remove_file(directory.path().join(&relative_path)).expect("delete file");
         assert!(
             ProductPhotoService::load(&database, directory.path(), product.id)
                 .expect("load is graceful")
                 .is_none()
         );
+        assert!(
+            ProductPhotoService::load_for_pos(&database, directory.path(), product.id)
+                .expect("missing POS photo is graceful")
+                .is_none()
+        );
+
+        ProductService::set_active(&mut database, product.id, false).expect("archive");
+        let archived = ProductService::get(&database, product.id).expect("archived product");
+        assert_eq!(archived.image_path.as_deref(), Some(relative_path.as_str()));
+    }
+
+    #[test]
+    fn pos_photo_load_uses_persisted_reference_after_database_reopen() {
+        let directory = TemporaryDirectory::new();
+        let database_path = directory.path().join("sellerdesk.sqlite3");
+        let product_id = {
+            let mut database = Database::open(&database_path).expect("database initializes");
+            let product = create_product(&mut database);
+            ProductPhotoService::save(
+                &mut database,
+                directory.path(),
+                product.id,
+                "persistent.png",
+                png_bytes(),
+            )
+            .expect("photo saves");
+            product.id
+        };
+
+        let reopened = Database::open(&database_path).expect("database reopens");
+        let photo = ProductPhotoService::load_for_pos(&reopened, directory.path(), product_id)
+            .expect("POS photo loads after restart")
+            .expect("persisted photo exists");
+        assert_eq!(photo.mime_type, "image/png");
+        assert_eq!(photo.data, png_bytes());
     }
 
     #[test]

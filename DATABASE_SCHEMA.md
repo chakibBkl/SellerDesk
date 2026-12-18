@@ -467,3 +467,92 @@ CREATE INDEX idx_stock_movements_sale
 436	- Enforce the confirmed V1 rule that product prices and sale-item unit prices are strictly positive whole-DZD integers.
 437	- Ensure a named customer cannot be archived while the UI still permits new sales for them.
 438
+## 13. As-built schema reconciliation and approved supplier extension
+
+This section reconciles the original suggested schema above with shipped migrations `0001` through `0007`. Where the earlier draft differs, the migration layout below is authoritative. Migration `0008` retains existing customer, sales, customer-payment, and stock rows unchanged.
+
+### 13.1 Corrections to the earlier draft
+
+- Historical sale cost is stored in `sale_items.purchase_unit_cost` (added by migration `0004_sales_checkout.sql`). There is no `sale_item_purchase_snapshots` table.
+- Implemented stock ledger columns are `movement_type`, `quantity_change`, `unit_cost`, `reference_id`, `reference_type`, `reason`, `notes`, and `created_at`; the live schema does not use `change_type`, `change_amount`, or `related_sale_id`.
+- `products.stock_quantity` is a persisted cache updated in the same transaction as each stock movement. Reconciliation compares it with the append-only ledger; it is not a generated SQLite column.
+- `stock_movements` permits `initial_stock`, `manual_increase`, `manual_decrease`, and `sale`. Supplier receipts use `manual_increase` with `reference_type = 'purchase'`; purchase cancellation uses `manual_decrease` with `reference_type = 'purchase_cancellation'`. This preserves the existing ledger without rebuilding it.
+- Migration `0007_financial_ledger.sql` contains `CREATE TABLE IF NOT EXISTS payment_allocation_reversals`, which is a no-op after migration `0006` created that table with its cancellation relationship. Customer ledger tables remain customer-only.
+
+### 13.2 Weighted-average cost
+
+`products.purchase_price` is the current whole-DZD weighted-average unit cost. The initial product cost and opening stock establish its basis. A supplier purchase updates weighted-average cost using checked integer arithmetic and round-half-up to the nearest DZD:
+
+```text
+new_average = round_half_up((old_quantity * old_average + received_quantity * received_unit_cost)
+                             / (old_quantity + received_quantity))
+```
+
+When old quantity is zero, the new average is the received unit cost. Product cost cannot be manually changed while stock is on hand; posted supplier purchase costs update it through the purchase workflow. Sales keep the average cost snapshot captured at posting. Inventory valuation remains `stock_quantity * purchase_price`.
+
+### 13.3 Supplier and purchase tables (migration `0008_supplier_purchasing.sql`)
+
+Supplier tables are separate from `customers`, `payments`, `payment_allocations`, and customer balance calculations.
+
+**`suppliers`** mirrors customer profile fields: `id`, `name`, nullable `phone`, `address`, `notes`, `created_at`, `updated_at`, and nullable `archived_at`. Suppliers are archived/reactivated, not deleted.
+
+**`purchases`** contains `id`, unique `purchase_number`, required `supplier_id`, integer `total_amount >= 0`, nullable `notes`, and `created_at`. One immutable cancellation record marks a purchase cancelled; the posted purchase row itself is never edited.
+
+**`purchase_items`** contains `id`, `purchase_id`, `product_id`, immutable `product_name`, nonnegative integer `unit_purchase_price`, positive integer `quantity`, and nonnegative integer `subtotal`. Product and purchase references use restrictive foreign keys. The backend checks multiplication and sum overflow and that purchase total equals the sum of item subtotals.
+
+**`supplier_payments`** contains `id`, required `supplier_id`, positive integer `amount`, `payment_method` (`cash`, `bank_transfer`, or `other`), `payment_date`, nullable `notes`, and `created_at`.
+
+**`purchase_payment_allocations`** contains `id`, `supplier_payment_id`, `purchase_id`, and positive integer `amount`. Multiple immutable rows may connect one payment and purchase so later explicit supplier-credit application can add allocations without editing history. A database trigger and service require both records to belong to the same supplier, prohibit allocation to cancelled purchases, and prevent allocation beyond the payment or remaining purchase balance.
+
+**`purchase_cancellations`** contains one immutable record per purchase: `id`, `purchase_id`, `purchase_number` snapshot, non-empty `reason`, `cancelled_at`, `paid_amount`, and `cancelled_debt`.
+
+**`purchase_payment_allocation_reversals`** contains immutable full reversals of allocations for a cancelled purchase: `id`, `cancellation_id`, `allocation_id`, positive `amount`, and `created_at`. Reversed payments remain in supplier payment history and become unallocated supplier credit; no payment is deleted or edited.
+
+### 13.4 Supplier balance and cancellation invariants
+
+For one supplier, using non-cancelled purchases:
+
+```text
+net_balance = total_purchase_amount - total_supplier_payments
+amount_due = max(net_balance, 0)
+supplier_credit = max(-net_balance, 0)
+```
+
+For an active purchase, paid amount is active allocations after reversals; remaining amount is purchase total minus paid amount. Payments may be allocated FIFO or manually across purchases belonging to that supplier. Unallocated payment is supplier credit and is never applied to a new purchase automatically; applying credit is an explicit transaction.
+
+Purchase creation is one `IMMEDIATE` transaction: validate active supplier/products, calculate immutable line snapshots and totals with checked integer arithmetic, insert purchase/items, update product stock and weighted-average cost, append purchase-referenced stock movements, and insert/allocate any initial supplier payment. Any failure rolls all writes back.
+
+Purchase cancellation is one transaction. It requires a reason, reverses each active purchase allocation, appends corresponding stock decreases, recomputes remaining-stock average cost, and adds an immutable cancellation record. It is rejected atomically if the full purchased quantity is no longer on hand or removing its recorded cost would make remaining inventory value negative. Reversed allocations become supplier credit. V1 does not record supplier refunds or purchase returns.
+
+### 13.5 Migration and backup safeguards
+
+- Migration `0008` adds supplier/purchase tables, indexes, and immutable/validation triggers. It does not rebuild existing tables or alter existing customer, sales, payment, or stock rows.
+- Before automatic migrations on an existing data-bearing database, the application creates and verifies an online-backup-API snapshot and refuses to migrate if that backup fails. Fresh databases with no user data do not need a pre-migration snapshot.
+- Migration tests cover fresh initialization, upgrading a populated version-7 database while preserving its rows, and backup integrity before migration.
+- Never copy only the live SQLite main database file while WAL is active.
+
+## 14. Phase 3 additive schema (migrations `0009` and `0010`)
+
+Migrations `0001`–`0008` remain unchanged. Migration `0009_phase3_domains.sql` adds product type, independent origin, stock-unit and tobacco/nuts configuration fields; a milli-DZD cached inventory cost; configurable tobacco bundle records; sale-line type/origin/unit/conversion/configured-price/override/cost snapshots; purchase-line unit/conversion/cost/rounding snapshots; and optional milli-DZD inventory-cost deltas on stock movements. Legacy products retain `standard`/`unit` and an unknown origin. Legacy sale and purchase quantities are copied without reinterpretation. Append-only sale/purchase-item update guards are temporarily replaced only during the transactional snapshot backfill, then restored.
+
+Migration `0010_management_and_flexy.sql` adds:
+
+- `management_security`: one row maximum (`id = 1`), salted PIN hash and iteration count, persisted failed-attempt count, and temporary lock expiry. Plaintext PINs are never stored or returned.
+- `management_audit_log`: immutable action, entity, timestamp, before/after JSON, optional reason, fixed `management_pin` authorization method, and neutral `PIN-authorized operator` actor description. It stores no identity.
+- `flexy_wallet`: at most one configured opening-balance row.
+- `flexy_settings`: one fixed/percentage margin settings row, with fixed margin default 20 DZD and percentage represented in integer basis points.
+- `flexy_replenishments`, `flexy_recharges`, and `flexy_recharge_reversals`: immutable activity and reversal records. A recharge keeps face value, margin inputs/result, and cash collected; its reversal separately stores restored wallet credit, actual cash refund, and reversed margin. A unique recharge reference prevents duplicate cancellation.
+
+Nuts quantities are stored in integer grams; tobacco quantities in integer cigarettes; standard units retain their existing meaning. DZD invoice/sale totals remain integer DZD. Special inventory cost and sale COGS snapshots use milli-DZD; `rounding_adjustment_milli_dzd = payable_dzd * 1000 - inventory_cost_milli_dzd` makes any whole-DZD payable versus precise inventory-cost difference explicit. Sale cost is allocated proportionally from current inventory cost with checked integer arithmetic and half-up rounding in milli-DZD. Inventory valuation rounds only after summing milli-DZD values. Existing classifications and historical snapshots are not inferred from product names or rewritten by later configuration changes.
+
+Foreign keys for new bundle and Flexy customer references use `ON DELETE RESTRICT`; reversal references are restrictive and unique. Posted Flexy and audit records have update/delete guards. Cancellation is represented by one append-only reversal. Customer and supplier ledgers remain separate.
+
+### 14.1 Sale cancellation refunds and cash flow
+
+The existing `cash_refunds` table records the actual integer-DZD cash refunded for a sale cancellation in `amount`, with the transaction timestamp in `created_at`. Its unique `cancellation_id` allows at most one refund entry per cancellation; the entry may be partial or zero. Cancellation input records the actual refund amount and cannot exceed the cash allocated to the sale. Dashboard cash paid includes supplier payment outflows, Flexy replenishments, and these actual sale refunds, filtered by the local date of `cash_refunds.created_at`. It never infers a refund from sale total or paid amount. Cash refunds do not create expenses or change historical sales revenue or cost snapshots. No schema migration is required for this behavior.
+
+### 14.2 Manual Flexy transactions (migration `0011_flexy_manual_transactions.sql`)
+
+`flexy_manual_transactions` stores the simplified Flexy workflow independently of the legacy wallet. Each immutable row has an auto-generated unique `id`, non-negative whole-DZD `amount_dzd` and `profit_dzd`, checked `total_collected_dzd = amount_dzd + profit_dzd`, and `created_at`. Rust validates checked integer addition before insert; an audit row is written in the same transaction. The table has no customer or wallet foreign key.
+
+The new table is additive. Existing wallet, settings, replenishment, recharge, reversal, and audit rows remain unchanged. For reporting, new manual profit contributes to Flexy gross profit and new total collected contributes once to cash received. Neither the Flexy amount nor the collected total is ordinary product sales revenue. Legacy recharge margin/cash and reversals retain their existing calculations; legacy replenishments remain in cash paid. Before migrating a populated database, `Database::open` must create and verify its WAL-safe online backup; failure prevents migration.

@@ -34,9 +34,11 @@ impl CustomerRepository {
         let pattern = format!("%{search}%");
         let mut statement = connection.prepare(
             "SELECT c.id, c.name, c.phone, c.address, c.archived_at,
-                    COALESCE((SELECT SUM(s.total_amount) FROM sales s WHERE s.customer_id = c.id), 0) AS total_purchases,
-                    COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.customer_id = c.id), 0) AS total_payments,
-                    COALESCE((SELECT SUM(pa.amount) FROM payment_allocations pa JOIN payments p2 ON pa.payment_id = p2.id WHERE p2.customer_id = c.id), 0) AS total_allocated
+                    COALESCE((SELECT SUM(s.total_amount) FROM sales s WHERE s.customer_id = c.id AND NOT EXISTS(SELECT 1 FROM sale_cancellations sc WHERE sc.sale_id=s.id)), 0) AS total_purchases,
+                    COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.customer_id = c.id), 0) - COALESCE((SELECT SUM(r.amount) FROM cash_refunds r WHERE r.customer_id=c.id), 0) AS total_payments,
+                    COALESCE((SELECT SUM(pa.amount - COALESCE((SELECT SUM(ar.amount) FROM payment_allocation_reversals ar WHERE ar.allocation_id=pa.id),0)) FROM payment_allocations pa JOIN payments p2 ON pa.payment_id = p2.id WHERE p2.customer_id = c.id AND NOT EXISTS(SELECT 1 FROM sale_cancellations sc WHERE sc.sale_id=pa.sale_id)), 0) AS total_allocated,
+                    COALESCE((SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id AND NOT EXISTS(SELECT 1 FROM sale_cancellations sc WHERE sc.sale_id=s.id)), 0) AS purchase_count,
+                    COALESCE((SELECT COUNT(*) FROM payments p WHERE p.customer_id = c.id), 0) AS payment_count
              FROM customers c
              WHERE (?1 = 'all' OR (?1 = 'active' AND c.archived_at IS NULL) OR (?1 = 'archived' AND c.archived_at IS NOT NULL))
                AND (c.name LIKE ?2 ESCAPE '\\' OR COALESCE(c.phone, '') LIKE ?2 ESCAPE '\\')
@@ -52,10 +54,10 @@ impl CustomerRepository {
     ) -> Result<CustomerFinancialSummary, AppError> {
         let row = connection.query_row(
             "SELECT
-                    COALESCE((SELECT SUM(s.total_amount) FROM sales s WHERE s.customer_id = ?1), 0) AS total_purchases,
-                    COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.customer_id = ?1), 0) AS total_payments,
-                    COALESCE((SELECT SUM(pa.amount) FROM payment_allocations pa JOIN payments p2 ON pa.payment_id = p2.id WHERE p2.customer_id = ?1), 0) AS total_allocated,
-                    COALESCE((SELECT COUNT(*) FROM sales s WHERE s.customer_id = ?1), 0) AS purchase_count,
+                    COALESCE((SELECT SUM(s.total_amount) FROM sales s WHERE s.customer_id = ?1 AND NOT EXISTS(SELECT 1 FROM sale_cancellations sc WHERE sc.sale_id=s.id)), 0) AS total_purchases,
+                    COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.customer_id = ?1), 0) - COALESCE((SELECT SUM(r.amount) FROM cash_refunds r WHERE r.customer_id=?1), 0) AS total_payments,
+                    COALESCE((SELECT SUM(pa.amount - COALESCE((SELECT SUM(ar.amount) FROM payment_allocation_reversals ar WHERE ar.allocation_id=pa.id),0)) FROM payment_allocations pa JOIN payments p2 ON pa.payment_id = p2.id WHERE p2.customer_id = ?1 AND NOT EXISTS(SELECT 1 FROM sale_cancellations sc WHERE sc.sale_id=pa.sale_id)), 0) AS total_allocated,
+                    COALESCE((SELECT COUNT(*) FROM sales s WHERE s.customer_id = ?1 AND NOT EXISTS(SELECT 1 FROM sale_cancellations sc WHERE sc.sale_id=s.id)), 0) AS purchase_count,
                     COALESCE((SELECT COUNT(*) FROM payments p WHERE p.customer_id = ?1), 0) AS payment_count",
             [customer_id],
             |row| {

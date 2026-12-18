@@ -12,18 +12,20 @@ import {
   reconcileStock,
   removeProductPhoto,
   saveProductPhoto,
+  setProductClassification,
   updateProduct,
 } from "../../lib/api";
 import { useLanguage } from "../../lib/i18n";
 import type {
   Product,
+  ProductClassificationInput,
   ProductInput,
   StockMovement,
-  StockMovementType,
   StockReconciliation,
 } from "../../types/api";
 import { ErrorNotice, Field, PageHeading, StatusBadge, StockBadge } from "../shared";
 import { ProductForm } from "./ProductForm";
+import { ProductPhase3Settings } from "./ProductPhase3Settings";
 
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 const ACCEPTED_PHOTO_TYPES = ["image/png", "image/jpeg", "image/webp"];
@@ -104,9 +106,10 @@ export default function ProductDetailPage() {
     };
   }, [product?.id, product?.imagePath]);
 
-  async function save(input: ProductInput, _initialStock: number | null, photo: File | null) {
+  async function save(input: ProductInput, _initialStock: number | null, photo: File | null, classification: ProductClassificationInput) {
     if (!product) return;
     let updated = await updateProduct(product.id, input);
+    updated = await setProductClassification(product.id, classification);
     let photoFailed = false;
     if (photo) {
       try {
@@ -207,7 +210,10 @@ export default function ProductDetailPage() {
     }
   }
 
-  function movementLabel(type: StockMovementType) {
+  function movementLabel(movement: StockMovement) {
+    if (movement.referenceType === "purchase") return t("purchaseReceiptMovement");
+    if (movement.referenceType === "purchase_cancellation") return t("purchaseCancellationMovement");
+    const type = movement.movementType;
     switch (type) {
       case "initial_stock":
         return t("initialStockMovement");
@@ -237,13 +243,16 @@ export default function ProductDetailPage() {
     {!product.isActive && <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{t("archivedStockNote")}</div>}
 
     <div className="grid gap-5 lg:grid-cols-[1.2fr_1fr]">
-      <dl className="grid gap-5 rounded-xl border border-slate-200 bg-white p-6 sm:grid-cols-2">
+      <dl className="grid gap-5 rounded-xl border border-slate-200 bg-slate-100 p-6 sm:grid-cols-2">
         <Field label={t("name")} value={product.name} />
         <Field label={t("status")} value={<StatusBadge active={product.isActive} />} />
-        <Field label={t("price")} value={`${formatter.format(product.price)} ${t("currencyUnit")}`} />
-        <Field label={t("purchasePrice")} value={`${formatter.format(product.purchasePrice)} ${t("currencyUnit")}`} />
-        <Field label={t("profitPerUnit")} value={`${formatter.format(product.price - product.purchasePrice)} ${t("currencyUnit")}`} />
-        <Field label={t("stockQuantity")} value={String(product.stockQuantity)} />
+        <Field label={t("productType")} value={t(product.productType === "standard" ? "standardProduct" : product.productType)} />
+        <Field label={t("origin")} value={product.origin ? t(product.origin === "local" ? "localOrigin" : "importedOrigin") : t("unknownOrigin")} />
+        <Field label={product.productType === "tobacco" ? t("packPrice") : product.productType === "nuts" ? t("nutsSellingPricePerKg") : t("price")} value={`${formatter.format(product.productType === "tobacco" ? product.tobaccoPackPrice ?? 0 : product.productType === "nuts" ? product.nutsSellingPricePerKg ?? 0 : product.price)} ${t("currencyUnit")}`} />
+        {product.productType === "standard" && <><Field label={t("weightedAverageCost")} value={`${formatter.format(product.purchasePrice)} ${t("currencyUnit")}`} /><Field label={t("profitPerUnit")} value={`${formatter.format(product.price - product.purchasePrice)} ${t("currencyUnit")}`} /></>}
+        {product.productType === "tobacco" && <><Field label={t("cigarettePrice")} value={`${formatter.format(product.tobaccoCigarettePrice ?? 0)} ${t("currencyUnit")}`} /><Field label={t("tobaccoPacksPerCarton")} value={String(product.packsPerCarton ?? "—")} /><Field label={t("cigarettesPerPack")} value={String(product.cigarettesPerPack ?? "—")} /></>}
+        {product.productType === "nuts" && <Field label={t("nutsPurchasePricePerKg")} value={`${formatter.format(product.nutsPurchasePricePerKg ?? 0)} ${t("currencyUnit")}`} />}
+        <Field label={`${t("stockQuantity")} (${t(product.stockUnit)})`} value={String(product.stockQuantity)} />
         <Field label={t("minStockThreshold")} value={String(product.minStockThreshold)} />
         <Field label={t("stockStatus")} value={<StockBadge minStockThreshold={product.minStockThreshold} stockQuantity={product.stockQuantity} />} />
         <Field label={t("description")} value={product.description} />
@@ -251,7 +260,7 @@ export default function ProductDetailPage() {
         <Field label={t("updatedAt")} value={new Date(product.updatedAt).toLocaleString(locale)} />
       </dl>
 
-      <div className="rounded-xl border border-slate-200 bg-white p-6">
+      <div className="rounded-xl border border-slate-200 bg-slate-100 p-6">
         <h2 className="text-base font-semibold">{t("productPhoto")}</h2>
         <div className="mt-3 flex min-h-44 items-center justify-center overflow-hidden rounded-lg bg-slate-50">
           {photoUrl ? (
@@ -270,9 +279,10 @@ export default function ProductDetailPage() {
         <p className="mt-2 text-xs text-slate-500">{t("photoHint")}</p>
       </div>
     </div>
+    <div className="mt-5"><ProductPhase3Settings product={product}/></div>
 
     <div className="mt-5 grid gap-5 lg:grid-cols-2">
-      <form className="rounded-xl border border-slate-200 bg-white p-6" onSubmit={submitAdjustment}>
+      <form className="rounded-xl border border-slate-200 bg-slate-100 p-6" onSubmit={submitAdjustment}>
         <h2 className="text-base font-semibold">{t("adjustStock")}</h2>
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
           <label className="block text-sm font-medium">{t("movementType")}
@@ -300,7 +310,7 @@ export default function ProductDetailPage() {
         )}
       </form>
 
-      <div className="rounded-xl border border-slate-200 bg-white p-6">
+      <div className="rounded-xl border border-slate-200 bg-slate-100 p-6">
         <h2 className="text-base font-semibold">{t("stockHistory")}</h2>
         {movements.length === 0 ? <p className="mt-3 text-sm text-slate-500">{t("noStockMovements")}</p> : (
           <div className="mt-3 overflow-x-auto">
@@ -314,7 +324,7 @@ export default function ProductDetailPage() {
               <tbody className="divide-y divide-slate-100">
                 {movements.map((movement) => <tr key={movement.id}>
                   <td className="py-2 pe-3 text-xs text-slate-600">{new Date(movement.createdAt).toLocaleString(locale)}</td>
-                  <td className="py-2 pe-3">{movementLabel(movement.movementType)}</td>
+                  <td className="py-2 pe-3">{movementLabel(movement)}</td>
                   <td className={`py-2 pe-3 text-end tabular-nums ${signedQuantity(movement) < 0 ? "text-red-700" : "text-emerald-700"}`}>{signedQuantity(movement) > 0 ? "+" : ""}{signedQuantity(movement)}</td>
                   <td className="py-2 text-slate-600">{movement.reason || movement.notes || t("emptyValue")}</td>
                 </tr>)}

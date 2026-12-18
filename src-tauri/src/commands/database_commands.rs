@@ -4,6 +4,7 @@ use crate::{AppState, error::AppError, models::DatabaseHealth, services::Databas
 
 #[tauri::command]
 pub fn get_database_health(state: State<'_, AppState>) -> Result<DatabaseHealth, AppError> {
+    state.require_management()?;
     let database = state
         .database
         .lock()

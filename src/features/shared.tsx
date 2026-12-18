@@ -33,9 +33,9 @@ export function SearchAndStatus({
     <div className="mb-4 flex flex-wrap gap-3">
       <label className="min-w-56 flex-1">
         <span className="sr-only">{t("search")}</span>
-        <input className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100" onChange={(event) => onSearch(event.target.value)} placeholder={placeholder} type="search" value={search} />
+        <input className="w-full rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100" onChange={(event) => onSearch(event.target.value)} placeholder={placeholder} type="search" value={search} />
       </label>
-      <select aria-label={t("status")} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" onChange={(event) => onStatus(event.target.value as RecordStatus)} value={status}>
+      <select aria-label={t("status")} className="rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-sm" onChange={(event) => onStatus(event.target.value as RecordStatus)} value={status}>
         <option value="all">{t("allRecords")}</option>
         <option value="active">{t("activeRecords")}</option>
         <option value="archived">{t("archivedRecords")}</option>
@@ -51,6 +51,7 @@ export function StatusBadge({ active }: { active: boolean }) {
 
 export function PaymentStatusBadge({ status }: { status: PaymentStatus }) {
   const { t } = useLanguage();
+  if (status === "cancelled") return <span className="inline-flex rounded-full bg-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700">{t("cancelled")}</span>;
   const classes =
     status === "fully_paid"
       ? "bg-emerald-50 text-emerald-800"

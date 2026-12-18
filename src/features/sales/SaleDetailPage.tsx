@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
-import { getSale } from "../../lib/api";
+import { cancelSale, getSale } from "../../lib/api";
 import { useLanguage } from "../../lib/i18n";
 import type { SaleDetail } from "../../types/api";
+import { calculateCancellationAmounts } from "./cancellationMath";
 import {
   ErrorNotice,
   Field,
@@ -17,6 +18,10 @@ export default function SaleDetailPage() {
   const [detail, setDetail] = useState<SaleDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [showCancel, setShowCancel] = useState(false);
+  const [reason, setReason] = useState("");
+  const [cashRefundedAmount, setCashRefundedAmount] = useState(0);
+  const [savingCancel, setSavingCancel] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -71,6 +76,8 @@ export default function SaleDetailPage() {
   }
 
   const { sale, items, payments } = detail;
+  const cancellation = detail.cancellation;
+  const cancellationAmounts = calculateCancellationAmounts(sale.totalAmount, sale.paidAmount);
   const profit = items.reduce(
     (sum, item) => sum + item.quantity * (item.unitPrice - item.purchaseUnitCost),
     0,
@@ -83,9 +90,37 @@ export default function SaleDetailPage() {
           {t("backToSales")}
         </Link>
       </div>
-      <PageHeading title={sale.saleNumber} description={t("saleDetails")} />
+      <PageHeading title={sale.saleNumber} description={t("saleDetails")} action={!cancellation && <button className="rounded-lg border border-red-300 px-4 py-2 text-sm font-medium text-red-800 hover:bg-red-50" onClick={() => setShowCancel(v => !v)} type="button">{t("cancelSale")}</button>} />
 
-      <div className="rounded-xl border border-slate-200 bg-white p-6">
+      {showCancel && !cancellation && <div className="mb-5 rounded-xl border border-red-200 bg-red-50 p-5">
+        <h2 className="font-semibold text-red-900">{t("cancelSaleTitle")}</h2>
+        <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-3">
+          <Field label={t("totalAmount")} value={money(sale.totalAmount)} />
+          <Field label={t("paidAmount")} value={money(cancellationAmounts.refund)} />
+          <Field label={t("debtCancelled")} value={money(cancellationAmounts.cancelledDebt)} />
+        </dl>
+        <label className="mt-4 block text-sm font-medium">{t("actualCashRefund")}
+          <input className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2" inputMode="numeric" min={0} max={cancellationAmounts.refund} step={1} onChange={event => setCashRefundedAmount(Number(event.target.value))} type="number" value={cashRefundedAmount} />
+        </label>
+        <label className="mt-4 block text-sm font-medium">{t("cancellationReason")}
+          <textarea className="mt-2 w-full rounded-lg border border-slate-300 bg-slate-100 px-3 py-2" onChange={event => setReason(event.target.value)} value={reason} />
+        </label>
+        <button className="mt-3 rounded-lg bg-red-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50" disabled={savingCancel || !reason.trim() || !Number.isSafeInteger(cashRefundedAmount) || cashRefundedAmount < 0 || cashRefundedAmount > cancellationAmounts.refund} onClick={async () => {
+          if (!window.confirm(`${t("cancelSaleTitle")}: ${money(sale.totalAmount)} · ${t("actualCashRefund")}: ${money(cashRefundedAmount)} · ${t("debtCancelled")}: ${money(cancellationAmounts.cancelledDebt)}`)) return;
+          setSavingCancel(true); setError("");
+          try { setDetail(await cancelSale(sale.id, reason, cashRefundedAmount)); setShowCancel(false); setReason(""); }
+          catch { setError(t("saleFailed")); }
+          finally { setSavingCancel(false); }
+        }} type="button">{t("confirmCancellation")}</button>
+      </div>}
+      {cancellation && <div className="mb-5 rounded-xl border border-slate-300 bg-slate-100 p-5">
+        <h2 className="font-semibold">{t("cancellationDetails")}</h2>
+        <p className="mt-2 text-sm">{t("cancellationReason")}: {cancellation.reason}</p>
+        <p className="mt-1 text-sm">{t("refundAmount")}: {money(cancellation.refundedAmount)} · {t("debtCancelled")}: {money(cancellation.cancelledDebt)}</p>
+        <p className="mt-1 text-xs text-slate-600">{new Date(cancellation.cancelledAt).toLocaleString(locale)}</p>
+      </div>}
+
+      <div className="rounded-xl border border-slate-200 bg-slate-100 p-6">
         <dl className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
           <Field
             label={t("customer")}
@@ -111,7 +146,7 @@ export default function SaleDetailPage() {
         </p>
       </div>
 
-      <div className="mt-5 rounded-xl border border-slate-200 bg-white p-6">
+      <div className="mt-5 rounded-xl border border-slate-200 bg-slate-100 p-6">
         <h2 className="text-base font-semibold">{t("saleItems")}</h2>
         <div className="mt-3 overflow-x-auto">
           <table className="w-full min-w-[760px] text-start text-sm">
@@ -145,7 +180,7 @@ export default function SaleDetailPage() {
         </div>
       </div>
 
-      <div className="mt-5 rounded-xl border border-slate-200 bg-white p-6">
+      <div className="mt-5 rounded-xl border border-slate-200 bg-slate-100 p-6">
         <h2 className="text-base font-semibold">{t("payments")}</h2>
         {payments.length === 0 ? (
           <p className="mt-3 text-sm text-slate-500">{t("noPayments")}</p>

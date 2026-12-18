@@ -1,8 +1,12 @@
 use crate::{
     database::Database,
     error::AppError,
-    models::{Product, ProductCreateInput, ProductInput},
+    models::{
+        Product, ProductClassificationInput, ProductCreateInput, ProductInput, TobaccoBundle,
+        TobaccoBundleInput,
+    },
     repositories::{ProductRepository, StockMovementRepository},
+    services::management_security_service::insert_management_audit,
 };
 
 pub struct ProductService;
@@ -49,6 +53,20 @@ impl ProductService {
                 )?;
                 ProductRepository::set_stock_quantity(transaction, id, validated.initial_stock)?;
             }
+            let created = ProductRepository::get(transaction, id)?
+                .ok_or_else(|| AppError::invalid_state("Created product could not be read."))?;
+            insert_management_audit(
+                transaction,
+                "create_product",
+                "product",
+                Some(id),
+                None,
+                Some(
+                    serde_json::to_value(created)
+                        .map_err(|e| AppError::invalid_state(e.to_string()))?,
+                ),
+                None,
+            )?;
             Ok(id)
         })?;
         Self::get(database, id)
@@ -62,6 +80,13 @@ impl ProductService {
         validate_id(id)?;
         let validated = validate_input(input)?;
         let changed = database.transaction(|transaction| {
+            let existing = ProductRepository::get(transaction, id)?
+                .ok_or_else(|| AppError::not_found("Product"))?;
+            if existing.stock_quantity > 0 && existing.purchase_price != validated.purchase_price {
+                return Err(AppError::validation(
+                    "Weighted-average cost cannot be edited while stock is on hand. Record a supplier purchase to change it.",
+                ));
+            }
             ProductRepository::update(
                 transaction,
                 id,
@@ -70,7 +95,10 @@ impl ProductService {
                 validated.price,
                 validated.purchase_price,
                 validated.min_stock_threshold,
-            )
+            )?;
+            let updated = ProductRepository::get(transaction, id)?.ok_or_else(|| AppError::not_found("Product"))?;
+            insert_management_audit(transaction, "update_product", "product", Some(id), Some(serde_json::to_value(existing).map_err(|e| AppError::invalid_state(e.to_string()))?), Some(serde_json::to_value(updated).map_err(|e| AppError::invalid_state(e.to_string()))?), None)?;
+            Ok(true)
         })?;
         if !changed {
             return Err(AppError::not_found("Product"));
@@ -80,12 +108,161 @@ impl ProductService {
 
     pub fn set_active(database: &mut Database, id: i64, active: bool) -> Result<Product, AppError> {
         validate_id(id)?;
-        let changed = database
-            .transaction(|transaction| ProductRepository::set_active(transaction, id, active))?;
+        let changed = database.transaction(|transaction| {
+            let before = ProductRepository::get(transaction, id)?
+                .ok_or_else(|| AppError::not_found("Product"))?;
+            let changed = ProductRepository::set_active(transaction, id, active)?;
+            let after = ProductRepository::get(transaction, id)?
+                .ok_or_else(|| AppError::not_found("Product"))?;
+            insert_management_audit(
+                transaction,
+                if active {
+                    "reactivate_product"
+                } else {
+                    "archive_product"
+                },
+                "product",
+                Some(id),
+                Some(
+                    serde_json::to_value(before)
+                        .map_err(|e| AppError::invalid_state(e.to_string()))?,
+                ),
+                Some(
+                    serde_json::to_value(after)
+                        .map_err(|e| AppError::invalid_state(e.to_string()))?,
+                ),
+                None,
+            )?;
+            Ok(changed)
+        })?;
         if !changed {
             return Err(AppError::not_found("Product"));
         }
         Self::get(database, id)
+    }
+
+    pub fn set_classification(
+        database: &mut Database,
+        id: i64,
+        input: ProductClassificationInput,
+    ) -> Result<Product, AppError> {
+        validate_id(id)?;
+        if !matches!(input.product_type.as_str(), "standard" | "tobacco" | "nuts") {
+            return Err(AppError::validation("Product type is invalid."));
+        }
+        if input
+            .origin
+            .as_deref()
+            .is_some_and(|origin| !matches!(origin, "local" | "imported"))
+        {
+            return Err(AppError::validation("Product origin is invalid."));
+        }
+        let stock_unit = match input.product_type.as_str() {
+            "tobacco" => "cigarette",
+            "nuts" => "gram",
+            _ => "unit",
+        };
+        if input.product_type == "tobacco"
+            && (input.packs_per_carton.unwrap_or(0) <= 0
+                || input.cigarettes_per_pack.unwrap_or(0) <= 0
+                || input.pack_price.unwrap_or(0) <= 0
+                || input.cigarette_price.unwrap_or(0) <= 0)
+        {
+            return Err(AppError::validation(
+                "Tobacco conversion values and prices must be positive.",
+            ));
+        }
+        if input.product_type == "nuts"
+            && (input.nuts_purchase_price_per_kg.unwrap_or(-1) < 0
+                || input.nuts_selling_price_per_kg.unwrap_or(0) <= 0)
+        {
+            return Err(AppError::validation(
+                "Nuts prices per kilogram are invalid.",
+            ));
+        }
+        let product = database.transaction(|tx| {
+            let before = ProductRepository::get(tx, id)?.ok_or_else(|| AppError::not_found("Product"))?;
+            if before.product_type != input.product_type {
+                if before.stock_quantity > 0 { return Err(AppError::validation("A product type cannot change while stock is on hand; clear inventory first so legacy quantities are not reinterpreted.")); }
+            }
+            ProductRepository::set_phase3_classification(tx, id, &input.product_type, input.origin.as_deref(), stock_unit, input.packs_per_carton, input.cigarettes_per_pack, input.pack_price, input.cigarette_price, input.nuts_purchase_price_per_kg, input.nuts_selling_price_per_kg)?;
+            let after = ProductRepository::get(tx, id)?.ok_or_else(|| AppError::not_found("Product"))?;
+            insert_management_audit(tx, "change_product_classification", "product", Some(id), Some(serde_json::to_value(before).map_err(|e| AppError::invalid_state(e.to_string()))?), Some(serde_json::to_value(after.clone()).map_err(|e| AppError::invalid_state(e.to_string()))?), None)?;
+            Ok(after)
+        })?;
+        Ok(product)
+    }
+
+    pub fn list_tobacco_bundles(
+        database: &Database,
+        product_id: i64,
+    ) -> Result<Vec<TobaccoBundle>, AppError> {
+        validate_id(product_id)?;
+        let product = ProductRepository::get(&database.connection, product_id)?
+            .ok_or_else(|| AppError::not_found("Product"))?;
+        if product.product_type != "tobacco" {
+            return Err(AppError::validation(
+                "Bundles are only available for tobacco products.",
+            ));
+        }
+        ProductRepository::list_tobacco_bundles(&database.connection, product_id)
+    }
+
+    pub fn save_tobacco_bundle(
+        database: &mut Database,
+        product_id: i64,
+        input: TobaccoBundleInput,
+    ) -> Result<Vec<TobaccoBundle>, AppError> {
+        validate_id(product_id)?;
+        if input.cigarette_quantity <= 0 || input.selling_price <= 0 {
+            return Err(AppError::validation(
+                "Bundle size and price must be positive.",
+            ));
+        }
+        database.transaction(|tx| {
+            let product = ProductRepository::get(tx, product_id)?
+                .ok_or_else(|| AppError::not_found("Product"))?;
+            if product.product_type != "tobacco" {
+                return Err(AppError::validation(
+                    "Bundles are only available for tobacco products.",
+                ));
+            }
+            let before = ProductRepository::list_tobacco_bundles(tx, product_id)?;
+            let bundle_id = ProductRepository::save_tobacco_bundle(tx, product_id, &input)?;
+            let after = ProductRepository::list_tobacco_bundles(tx, product_id)?;
+            insert_management_audit(
+                tx,
+                "save_tobacco_bundle",
+                "tobacco_bundle",
+                Some(bundle_id),
+                Some(
+                    serde_json::to_value(before)
+                        .map_err(|e| AppError::invalid_state(e.to_string()))?,
+                ),
+                Some(
+                    serde_json::to_value(after)
+                        .map_err(|e| AppError::invalid_state(e.to_string()))?,
+                ),
+                None,
+            )?;
+            Ok(())
+        })?;
+        Self::list_tobacco_bundles(database, product_id)
+    }
+
+    pub fn set_tobacco_bundle_active(
+        database: &mut Database,
+        bundle_id: i64,
+        active: bool,
+    ) -> Result<(), AppError> {
+        validate_id(bundle_id)?;
+        database.transaction(|tx| {
+            let before: crate::models::TobaccoBundle = tx.query_row("SELECT id,product_id,cigarette_quantity,selling_price,is_active FROM tobacco_bundles WHERE id=?1", [bundle_id], |r| Ok(crate::models::TobaccoBundle { id:r.get(0)?, product_id:r.get(1)?, cigarette_quantity:r.get(2)?, selling_price:r.get(3)?, is_active:r.get::<_,i64>(4)?==1 })).map_err(|_| AppError::not_found("Tobacco bundle"))?;
+            ProductRepository::set_tobacco_bundle_active(tx, bundle_id, active)?;
+            let after: crate::models::TobaccoBundle = tx.query_row("SELECT id,product_id,cigarette_quantity,selling_price,is_active FROM tobacco_bundles WHERE id=?1", [bundle_id], |r| Ok(crate::models::TobaccoBundle { id:r.get(0)?, product_id:r.get(1)?, cigarette_quantity:r.get(2)?, selling_price:r.get(3)?, is_active:r.get::<_,i64>(4)?==1 }))?;
+            insert_management_audit(tx, if active { "reactivate_tobacco_bundle" } else { "archive_tobacco_bundle" }, "tobacco_bundle", Some(bundle_id), Some(serde_json::to_value(before).map_err(|e| AppError::invalid_state(e.to_string()))?), Some(serde_json::to_value(after).map_err(|e| AppError::invalid_state(e.to_string()))?), None)?;
+            Ok(())
+        })
     }
 }
 
@@ -222,12 +399,12 @@ mod tests {
         }
     }
 
-    fn input(name: &str, price: i64) -> ProductInput {
+    fn input(name: &str, price: i64, purchase_price: i64) -> ProductInput {
         ProductInput {
             name: name.to_owned(),
             description: None,
             price,
-            purchase_price: 50,
+            purchase_price,
             min_stock_threshold: 3,
         }
     }
@@ -245,8 +422,9 @@ mod tests {
         assert_eq!(created.price - created.purchase_price, 45);
         assert!(created.is_active);
 
-        let edited = ProductService::update(&mut database, created.id, input("Widget Plus", 250))
-            .expect("product edits");
+        let edited =
+            ProductService::update(&mut database, created.id, input("Widget Plus", 250, 80))
+                .expect("product edits");
         assert_eq!(edited.price, 250);
         assert_eq!(edited.name, "Widget Plus");
         assert_eq!(edited.stock_quantity, 4);
@@ -371,7 +549,7 @@ mod tests {
         let mut database = Database::in_memory().expect("database initializes");
         let product = ProductService::create(&mut database, create_input("Stocked", 100, 60, 9, 3))
             .expect("product creates");
-        ProductService::update(&mut database, product.id, input("Renamed", 150))
+        ProductService::update(&mut database, product.id, input("Renamed", 150, 60))
             .expect("product edits");
         let stock: i64 = database
             .connection

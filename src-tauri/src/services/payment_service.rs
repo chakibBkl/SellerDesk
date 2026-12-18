@@ -8,6 +8,7 @@ use crate::{
         PaymentAllocationDetail, RecordPaymentInput,
     },
     repositories::{CustomerRepository, PaymentRepository, SaleRepository},
+    services::management_security_service::insert_management_audit,
 };
 
 pub struct PaymentService;
@@ -16,6 +17,26 @@ impl PaymentService {
     pub fn record_payment(
         database: &mut Database,
         input: RecordPaymentInput,
+    ) -> Result<CustomerPayment, AppError> {
+        Self::record_payment_with_policy(database, input, false)
+    }
+
+    pub fn record_debt_payment(
+        database: &mut Database,
+        input: RecordPaymentInput,
+    ) -> Result<CustomerPayment, AppError> {
+        if !input.allocations.is_empty() {
+            return Err(AppError::validation(
+                "Debt collection payments must use FIFO allocation.",
+            ));
+        }
+        Self::record_payment_with_policy(database, input, true)
+    }
+
+    fn record_payment_with_policy(
+        database: &mut Database,
+        input: RecordPaymentInput,
+        reject_excess: bool,
     ) -> Result<CustomerPayment, AppError> {
         let payment_id = database.transaction(|transaction| {
             let customer = CustomerRepository::get(transaction, input.customer_id)?
@@ -31,10 +52,30 @@ impl PaymentService {
                 ));
             }
 
+            let outstanding = if input.allocations.is_empty() || reject_excess {
+                Some(SaleRepository::list_outstanding_for_customer(
+                    transaction,
+                    input.customer_id,
+                )?)
+            } else {
+                None
+            };
+
+            if reject_excess {
+                let summary =
+                    CustomerRepository::financial_summary(transaction, input.customer_id)?;
+                if input.amount > summary.amount_due {
+                    return Err(AppError::validation(
+                        "Payment amount cannot exceed the customer's outstanding debt.",
+                    ));
+                }
+            }
+
             let allocations = if input.allocations.is_empty() {
-                let outstanding =
-                    SaleRepository::list_outstanding_for_customer(transaction, input.customer_id)?;
-                fifo_allocate(input.amount, &outstanding)?
+                fifo_allocate(
+                    input.amount,
+                    outstanding.as_ref().expect("outstanding sales were loaded"),
+                )?
             } else {
                 validate_manual_allocations(
                     transaction,
@@ -60,6 +101,7 @@ impl PaymentService {
                     alloc.amount,
                 )?;
             }
+            insert_management_audit(transaction,"record_customer_payment","payment",Some(payment_id),None,Some(serde_json::json!({"customerId":input.customer_id,"amountDzd":input.amount,"allocations":allocations})),None)?;
 
             Ok(payment_id)
         })?;
@@ -83,6 +125,7 @@ impl PaymentService {
 
             let summary = CustomerRepository::financial_summary(transaction, input.customer_id)?;
             let available_credit = summary.unallocated_amount;
+            let audit_credit_before=available_credit;
 
             let outstanding =
                 SaleRepository::list_outstanding_for_customer(transaction, input.customer_id)?;
@@ -213,6 +256,7 @@ impl PaymentService {
                 ));
             }
 
+            insert_management_audit(transaction,"apply_customer_credit","payment_allocation",None,Some(serde_json::json!({"customerId":input.customer_id,"unallocatedCreditDzd":audit_credit_before})),Some(serde_json::json!({"allocations":results})),None)?;
             Ok(results)
         })?;
 
@@ -248,9 +292,7 @@ fn fifo_allocate(
             })?;
         }
     }
-    if amount > 0 {
-        // Excess becomes unallocated credit; no allocation needed for the remainder.
-    }
+    // Excess amount becomes unallocated customer credit; no allocation needed for remainder.
     Ok(allocations)
 }
 
@@ -351,6 +393,7 @@ mod tests {
         SaleItemInput {
             product_id,
             quantity,
+            unit_price: None,
         }
     }
 
@@ -394,7 +437,6 @@ mod tests {
         assert_eq!(summary.payment_status, "unpaid");
 
         // Record a payment of 4000 with manual allocation: 2000 to sale 1, 2000 to sale 2
-        // We need to find the sale IDs
         let sales = SaleService::list(&database, String::new(), "all".into()).expect("list sales");
         let sale_ids: Vec<i64> = sales.iter().map(|s| s.id).collect();
 
@@ -430,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn fifo_allocation_allocates_oldest_sales_first() {
+    fn debt_collection_allocates_across_multiple_outstanding_sales_oldest_first() {
         let mut database = Database::in_memory().expect("database initializes");
         let product = create_product(&mut database, "Widget", 1000, 600, 10);
         let customer = create_customer(&mut database, "FIFO customer");
@@ -458,7 +500,7 @@ mod tests {
         let mut sale_ids: Vec<i64> = sales_before.iter().map(|s| s.id).collect();
         sale_ids.sort();
 
-        let payment = PaymentService::record_payment(
+        let payment = PaymentService::record_debt_payment(
             &mut database,
             RecordPaymentInput {
                 customer_id: customer.id,
@@ -480,6 +522,97 @@ mod tests {
         let summary = CustomerService::financial_summary(&database, customer.id).expect("summary");
         assert_eq!(summary.payment_status, "partially_paid");
         assert_eq!(summary.amount_due, 2000);
+    }
+
+    #[test]
+    fn debt_collection_full_payment_clears_existing_customer_debt() {
+        let mut database = Database::in_memory().expect("database initializes");
+        let product = create_product(&mut database, "Debt item", 3900, 2000, 2);
+        let customer = create_customer(&mut database, "Full payment customer");
+        let sale = SaleService::create(
+            &mut database,
+            sale_input(Some(customer.id), vec![item(product.id, 2)], 0),
+        )
+        .expect("debt sale creates");
+
+        let payment = PaymentService::record_debt_payment(
+            &mut database,
+            RecordPaymentInput {
+                customer_id: customer.id,
+                amount: 7800,
+                notes: None,
+                allocations: vec![],
+            },
+        )
+        .expect("full debt payment records");
+
+        let summary = CustomerService::financial_summary(&database, customer.id).expect("summary");
+        let sales = SaleService::list(&database, String::new(), "all".into()).expect("sales list");
+        assert_eq!(payment.amount, 7800);
+        assert_eq!(payment.allocated_amount, 7800);
+        assert_eq!(payment.unallocated_amount, 0);
+        assert_eq!(payment.allocations.len(), 1);
+        assert_eq!(payment.allocations[0].sale_id, sale.sale.id);
+        assert_eq!(summary.amount_due, 0);
+        assert_eq!(summary.payment_status, "fully_paid");
+        assert_eq!(sales[0].total_amount, 7800);
+        assert_eq!(sales[0].paid_amount, 7800);
+    }
+
+    #[test]
+    fn debt_collection_partial_payment_recalculates_remaining_balance() {
+        let mut database = Database::in_memory().expect("database initializes");
+        let product = create_product(&mut database, "Debt item", 3900, 2000, 2);
+        let customer = create_customer(&mut database, "Partial payment customer");
+        SaleService::create(
+            &mut database,
+            sale_input(Some(customer.id), vec![item(product.id, 2)], 0),
+        )
+        .expect("debt sale creates");
+
+        let payment = PaymentService::record_debt_payment(
+            &mut database,
+            RecordPaymentInput {
+                customer_id: customer.id,
+                amount: 3000,
+                notes: None,
+                allocations: vec![],
+            },
+        )
+        .expect("partial debt payment records");
+
+        let summary = CustomerService::financial_summary(&database, customer.id).expect("summary");
+        assert_eq!(payment.allocated_amount, 3000);
+        assert_eq!(payment.unallocated_amount, 0);
+        assert_eq!(summary.amount_due, 4800);
+        assert_eq!(summary.payment_status, "partially_paid");
+    }
+
+    #[test]
+    fn debt_collection_rejects_stale_overpayment_without_creating_a_payment() {
+        let mut database = Database::in_memory().expect("database initializes");
+        let product = create_product(&mut database, "Debt item", 3900, 2000, 2);
+        let customer = create_customer(&mut database, "Overpayment customer");
+        SaleService::create(
+            &mut database,
+            sale_input(Some(customer.id), vec![item(product.id, 2)], 0),
+        )
+        .expect("debt sale creates");
+
+        let result = PaymentService::record_debt_payment(
+            &mut database,
+            RecordPaymentInput {
+                customer_id: customer.id,
+                amount: 7801,
+                notes: None,
+                allocations: vec![],
+            },
+        );
+
+        assert!(result.is_err());
+        let summary = CustomerService::financial_summary(&database, customer.id).expect("summary");
+        assert_eq!(summary.total_payments, 0);
+        assert_eq!(summary.amount_due, 7800);
     }
 
     #[test]
@@ -790,8 +923,8 @@ mod tests {
         assert_eq!(summary.total_purchases, 1000);
         assert_eq!(summary.total_payments, 500);
 
-        let payments = PaymentService::get_payment_detail(&database, 1).expect("payment detail");
-        assert_eq!(payments.allocations.len(), 1);
+        let detail = PaymentService::get_payment_detail(&database, 1).expect("payment detail");
+        assert_eq!(detail.allocations.len(), 1);
     }
 
     #[test]
